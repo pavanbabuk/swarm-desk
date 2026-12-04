@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+state.json
+state_snapshots.json
+state_snapshots.tmp
+research_findings.json
+swarm_config.json
