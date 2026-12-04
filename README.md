@@ -18,6 +18,8 @@ python3 app.py
 | `ws://localhost:8090/ws` | Live state broadcast (`state_update` messages) |
 | `http://localhost:8090/api/stop` | Graceful stop |
 | `http://localhost:8090/api/logs/{bot_id}` | Last 50 log lines for a bot |
+| `http://localhost:8090/api/bots/{bot_id}` | One bot's current state |
+| `POST /api/bots/{bot_id}/command` | Update a bot status or task text |
 
 If FastAPI is not installed the server falls back to a basic `http.server` on the same port
 (no WebSocket, no stop endpoint). Install with `pip install fastapi uvicorn` for the full stack.
@@ -60,11 +62,20 @@ cd conserved-field-agent && python continuous_swarm.py   # real CFA episodes
 cd swarm_desk && python3 app.py                          # office on :8090
 ```
 
+For HTTP clients, send a JSON body such as
+`{"status":"executing","taskText":"Running episode 42"}` to the bot command endpoint.
+Statuses must match the values in `bots/base.py`, and task text is limited to 200 characters.
+Unknown bots and invalid commands return a non-2xx response instead of being reported as success.
+
 ## Persistence
 
 - `state.json` — cycle count, best PAC, status, per-bot state (restored on start)
+- `state_snapshots.json` — rolling one-hour history, written once per second while FastAPI is running
 - `logs/<bot_id>.log` — per-bot log files (last 50 lines served by `/api/logs/{bot_id}`)
 - `logs/` directory is auto-created at startup
+
+The swarm and snapshot writer are started and stopped by FastAPI's application lifespan, so they
+run on the same event loop as the server and are cleanly cancelled on shutdown.
 
 ## Layout
 
