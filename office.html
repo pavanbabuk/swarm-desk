@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SwarmDesk — CFA Research Swarm</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    .bot {
+      transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+    .bot:hover {
+      transform: scale(1.1) translateY(-2px);
+    }
+    .speech-bubble {
+      position: absolute;
+      bottom: 60px;
+      background: white;
+      padding: 4px 8px;
+      border-radius: 8px;
+      font-size: 10px;
+      white-space: nowrap;
+      pointer-events: none;
+      transform: translateX(-50%);
+      box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+      animation: float 3s ease-in-out infinite;
+    }
+    @keyframes float {
+      0%, 100% { transform: translateX(-50%) translateY(0); }
+      50% { transform: translateX(-50%) translateY(-4px); }
+    }
+    .zone {
+      background: rgba(255,255,255,0.08);
+      border-radius: 6px;
+      padding: 4px;
+    }
+    .grid {
+      background: linear-gradient(135deg, rgba(255,255,255,0.02) 0%, transparent 50%), 
+                  linear-gradient(225deg, rgba(255,255,255,0.02) 0%, transparent 50%);
+      background-size: 20px 20px;
+    }
+    .bot-body {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      position: relative;
+      transform-origin: center;
+    }
+    .bot-head {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      position: absolute;
+      top: -8px;
+      left: 5px;
+    }
+    .bot-antenna {
+      position: absolute;
+      top: -12px;
+      left: 12px;
+      width: 2px;
+      height: 6px;
+      background: currentColor;
+      border-radius: 1px;
+    }
+    .bot-antenna::before {
+      content: "";
+      position: absolute;
+      top: -4px;
+      left: -2px;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+  </style>
+</head>
+<body class="bg-slate-900 text-gray-100 font-sans antialiased m-0 p-0 overflow-hidden" style="width: 360px; height: 240px;">
+  <div class="relative w-full h-full grid grid-cols-12 grid-rows-8 grid bg-grid px-2 py-1 overflow-hidden">
+
+    <!-- Zones -->
+    <div class="col-span-4 row-span-3 col-start-1 row-start-1 zone">
+      <div class="text-xs text-gray-400 text-center mb-1">💻 Code Desk</div>
+    </div>
+    <div class="col-span-4 row-span-3 col-start-9 row-start-1 zone">
+      <div class="text-xs text-gray-400 text-center mb-1">🔍 Research Library</div>
+    </div>
+    <div class="col-span-4 row-span-2 col-start-4 row-start-4 zone">
+      <div class="text-xs text-gray-400 text-center mb-1">💬 Sync Table</div>
+    </div>
+    <div class="col-span-4 row-span-2 col-start-1 row-start-5 zone">
+      <div class="text-xs text-gray-400 text-center mb-1">☕ Coffee Lounge</div>
+    </div>
+    <div class="col-span-4 row-span-2 col-start-9 row-start-5 zone">
+      <div class="text-xs text-gray-400 text-center mb-1">⚠️ Alert Corner</div>
+    </div>
+
+    <!-- Bots -->
+    <div id="bots" class="pointer-events-none z-10"></div>
+
+    <!-- Bottom Status Bar -->
+    <div class="col-span-12 h-4 bg-slate-900/95 flex items-center justify-between px-2 py-1 text-sm text-gray-300 border-t border-slate-800 backdrop-blur-sm z-20">
+      <div class="flex items-center gap-2" id="status-text">
+        <span class="font-mono">Starting...</span>
+      </div>
+      <div class="flex items-center gap-3 text-xs">
+        <button id="approve-btn" class="bg-emerald-600 hover:bg-emerald-700 px-2 py-0 rounded text-xs text-white">✓ Approve</button>
+        <button id="reset-btn" class="bg-red-600 hover:bg-red-700 px-2 py-0 rounded text-xs text-white">Reset</button>
+        <button id="simulate-btn" class="bg-slate-600 hover:bg-slate-700 px-2 py-0 rounded text-xs text-white">Simulate</button>
+      </div>
+    </div>
+
+    <!-- Cycle Counter -->
+    <div class="absolute bottom-1 left-1 text-xs text-gray-400 z-20" id="cycle-counter">
+      Cycle: 0
+    </div>
+
+    <!-- Best PAC -->
+    <div class="absolute bottom-1 right-1 text-xs text-gray-400 z-20" id="best-pac">
+      Best: --
+    </div>
+  </div>
+
+  <script>
+    const bots = {};
+    let ws = null;
+    let interval = null;
+
+    const zoneMap = {
+      coding: {x: 30, y: 30},
+      research: {x: 260, y: 30},
+      sync: {x: 155, y: 100},
+      coffee: {x: 30, y: 170},
+      alert: {x: 260, y: 170}
+    };
+
+    const colors = {
+      architect: "#ff6b9d",
+      engineer: "#4ecdc4",
+      analyst: "#ffe66d",
+      researcher: "#c084fc",
+      maintenance: "#95e1d3",
+      self_improver: "#f472b6"
+    };
+
+    function createBotElement(botId, botData) {
+      const bot = document.createElement('div');
+      bot.className = `bot absolute pointer-events-none transition-all duration-300 z-10`;
+      bot.style.left = `${botData.x}px`;
+      bot.style.top = `${botData.y}px`;
+      bot.dataset.id = botId;
+      bot.innerHTML = `
+        <div class="bot-body" style="background: ${colors[botId] || '#fff'};"></div>
+        <div class="bot-head" style="background: ${colors[botId] || '#fff'};"></div>
+        <div class="bot-antenna" style="background: ${colors[botId] || '#fff'};"></div>
+        <div class="speech-bubble text-center max-w-[80px] left-1/2" style="display: none;"></div>
+      `;
+      return bot;
+    }
+
+    function updateBot(botId, botData) {
+      const botEl = document.getElementById(`bot-${botId}`);
+      if (!botEl) {
+        const botEl = createBotElement(botId, botData);
+        botEl.id = `bot-${botId}`;
+        document.getElementById('bots').appendChild(botEl);
+        bots[botId] = botEl;
+      }
+      
+      // Update position
+      botEl.style.left = `${botData.x}px`;
+      botEl.style.top = `${botData.y}px`;
+      
+      // Update status color
+      const body = botEl.querySelector('.bot-body');
+      body.style.background = colors[botId] || '#fff';
+      
+      // Update speech bubble
+      const bubble = botEl.querySelector('.speech-bubble');
+      if (botData.status !== 'idle') {
+        bubble.textContent = botData.taskText;
+        bubble.style.display = 'block';
+      } else {
+        bubble.style.display = 'none';
+      }
+    }
+
+    function initWebSocket() {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      
+      ws.onopen = () => {
+        console.log('WebSocket connected');
+        document.getElementById('status-text').textContent = 'Connected to swarm...';
+      };
+      
+      ws.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        if (data.type === 'state_update') {
+          document.getElementById('cycle-counter').textContent = `Cycle: ${data.cycle}`;
+          document.getElementById('best-pac').textContent = `Best: ${data.best_pac ? data.best_pac.toFixed(6) : '--'}`;
+          
+          Object.entries(data.bots).forEach(([botId, botData]) => {
+            updateBot(botId, botData);
+          });
+        }
+      };
+      
+      ws.onclose = () => {
+        console.log('WebSocket disconnected');
+        document.getElementById('status-text').textContent = 'Disconnected';
+        setTimeout(initWebSocket, 3000);
+      };
+      
+      ws.onerror = (err) => {
+        console.error('WebSocket error:', err);
+      };
+    }
+
+    // Controls
+    document.getElementById('approve-btn').addEventListener('click', () => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({type: 'approve', botId: 'mochi'}));
+      }
+    });
+    
+    document.getElementById('reset-btn').addEventListener('click', () => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({type: 'reset'}));
+      }
+    });
+    
+    document.getElementById('simulate-btn').addEventListener('click', () => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({type: 'simulate'}));
+      }
+    });
+
+    // Initial load
+    document.addEventListener('DOMContentLoaded', () => {
+      initWebSocket();
+      
+      // Initialize with 4 bots at different zones
+      const initialBots = {
+        mochi: {x: 50, y: 60, status: 'executing', taskText: 'Running episode 12', color: '#ff6b9d'},
+        byte: {x: 240, y: 50, status: 'searching', taskText: 'arXiv query: PAC residual', color: '#4ecdc4'},
+        pip: {x: 160, y: 120, status: 'collaborating', taskText: 'Checkpoint 1/5', color: '#ffe66d'},
+        nova: {x: 50, y: 190, status: 'idle', taskText: 'Coffee break', color: '#c084fc'}
+      };
+      
+      Object.entries(initialBots).forEach(([id, data]) => {
+        updateBot(id, data);
+      });
+      
+      // Animation loop for smooth movement
+      interval = setInterval(() => {
+        Object.values(bots).forEach(botEl => {
+          const botId = botEl.dataset.id;
+          const targetX = parseFloat(botEl.style.left) || 0;
+          const targetY = parseFloat(botEl.style.top) || 0;
+          // Smooth lerp toward target (simulate movement)
+          const x = targetX + (Math.random() - 0.5) * 2;
+          const y = targetY + (Math.random() - 0.5) * 2;
+          botEl.style.left = `${x}px`;
+          botEl.style.top = `${y}px`;
+        });
+      }, 100);
+    });
+  </script>
+</body>
+</html>
