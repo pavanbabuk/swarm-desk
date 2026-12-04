@@ -122,9 +122,13 @@ class Watchdog:
         asyncio.create_task(self._pipe_log(self._process.stderr, logging.ERROR))
 
     async def _pipe_log(self, pipe, level: int):
-        """Pipe subprocess output to logger."""
+        """Pipe subprocess output to logger (sync file → async loop)."""
         if pipe:
-            async for line in pipe:
+            loop = asyncio.get_event_loop()
+            while True:
+                line = await loop.run_in_executor(None, pipe.readline)
+                if not line:
+                    break
                 self._log(line.rstrip(), level)
 
     async def start(self):
