@@ -1,4 +1,6 @@
-"""State store — per-second JSON snapshots with 1-hour rolling window."""
+"""
+State store — per-second JSON snapshots with 1-hour rolling window.
+"""
 
 import asyncio, json, time
 from datetime import datetime
@@ -54,6 +56,38 @@ class StateStore:
     def get_since(self, since_ts: float) -> List[Dict[str, Any]]:
         """Return snapshots newer than given timestamp."""
         return [s for s in self._snapshots if s["ts"] >= since_ts]
+
+    # --- Config persistence for best PAC + hyperparams ---
+
+    def config_best_path(self) -> Path:
+        """Path to best config JSON (sibling to state store)."""
+        return self.store_path.parent / "config_best.json"
+
+    def save_config(self, best_pac: float, config_dict: dict):
+        """Persist best PAC + hyperparams config to config_best.json."""
+        data = {
+            "best_pac": best_pac,
+            "config": config_dict,
+            "saved_at": datetime.utcnow().isoformat() + "Z",
+        }
+        tmp = self.config_best_path().with_suffix(".tmp")
+        with open(tmp, "w") as f:
+            json.dump(data, f, indent=2)
+        tmp.replace(self.config_best_path())
+
+    def load_config(self) -> Optional[tuple[float, dict]]:
+        """Load best PAC + config from config_best.json. Returns (best_pac, config) or None."""
+        path = self.config_best_path()
+        if not path.exists():
+            return None
+        try:
+            with open(path) as f:
+                data = json.load(f)
+            best_pac = float(data.get("best_pac", float("inf")))
+            config = data.get("config", {})
+            return best_pac, config
+        except Exception:
+            return None
 
 
 async def state_persist_loop(store: StateStore, get_state_fn, interval: float = 1.0):
