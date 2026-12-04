@@ -1,12 +1,13 @@
 """SwarmDesk — Autonomous CFA Research Swarm with Live Office UI"""
 import asyncio, json, time, logging, os, sys
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, Dict, Any
 
 # Try FastAPI + WebSocket
 try:
-    from fastapi import FastAPI, WebSocket
+    from fastapi import FastAPI, HTTPException, WebSocket
     from fastapi.responses import HTMLResponse, FileResponse
     from fastapi.staticfiles import StaticFiles
     import uvicorn
@@ -47,16 +48,22 @@ state = {
 
 # WebSocket connections
 ws_connections: list = []
+swarm_task = None
+persist_task = None
+
+def current_state() -> Dict[str, Any]:
+    """Return the JSON-safe state shared by HTTP, WebSocket, and snapshots."""
+    return {
+        "cycle": state["cycle"],
+        "best_pac": state["best_pac"] if state["best_pac"] != float("inf") else None,
+        "status": state["status"],
+        "started_at": state["started_at"],
+        "bots": {k: v.to_dict() for k, v in state["bots"].items()}
+    }
 
 async def broadcast_state():
     """Send current state to all connected WebSocket clients."""
-    payload = json.dumps({
-        "type": "state_update",
-        "bots": {k: v.to_dict() for k, v in state["bots"].items()},
-        "cycle": state["cycle"],
-        "best_pac": state["best_pac"] if state["best_pac"] != float("inf") else None,
-        "status": state["status"]
-    })
+    payload = json.dumps({"type": "state_update", **current_state()})
     dead = []
     for ws in ws_connections:
         try:
@@ -64,7 +71,8 @@ async def broadcast_state():
         except Exception:
             dead.append(ws)
     for d in dead:
-        ws_connections.remove(d)
+        if d in ws_connections:
+            ws_connections.remove(d)
 
 def save_state():
     """Persist state to JSON."""
@@ -75,15 +83,18 @@ def save_state():
         "started_at": state["started_at"],
         "bots": {k: v.to_dict() for k, v in state["bots"].items()}
     }
-    with open(STATE_FILE, "w") as f:
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(serializable, f, indent=2)
 
 def load_state():
     """Load state from JSON."""
     global state
     if STATE_FILE.exists():
-        with open(STATE_FILE) as f:
-            data = json.load(f)
+        try:
+            with open(STATE_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            return
         state["cycle"] = data.get("cycle", 0)
         state["best_pac"] = data.get("best_pac", float("inf"))
         state["status"] = data.get("status", "stopped")
@@ -251,7 +262,27 @@ async def swarm_loop():
 
 # ---- HTTP/Server setup ----
 if HAS_FASTAPI:
-    app = FastAPI()
+    @asynccontextmanager
+    async def lifespan(_app):
+        global swarm_task, persist_task
+        init_bots()
+        store = StateStore(STATE_STORE_FILE)
+        swarm_task = asyncio.create_task(swarm_loop())
+        persist_task = asyncio.create_task(state_persist_loop(store, current_state))
+        try:
+            yield
+        finally:
+            state["status"] = "stopped"
+            for task in (swarm_task, persist_task):
+                if task:
+                    task.cancel()
+            await asyncio.gather(
+                *(task for task in (swarm_task, persist_task) if task),
+                return_exceptions=True,
+            )
+            save_state()
+
+    app = FastAPI(lifespan=lifespan)
     
     @app.get("/")
     async def root():
@@ -259,12 +290,7 @@ if HAS_FASTAPI:
     
     @app.get("/api/state")
     async def get_state():
-        return {
-            "cycle": state["cycle"],
-            "best_pac": state["best_pac"] if state["best_pac"] != float("inf") else None,
-            "status": state["status"],
-            "bots": {k: v.to_dict() for k, v in state["bots"].items()}
-        }
+        return current_state()
     
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket):
@@ -272,13 +298,7 @@ if HAS_FASTAPI:
         ws_connections.append(ws)
         # Send initial state
         try:
-            await ws.send_text(json.dumps({
-                "type": "state_update",
-                "bots": {k: v.to_dict() for k, v in state["bots"].items()},
-                "cycle": state["cycle"],
-                "best_pac": state["best_pac"] if state["best_pac"] != float("inf") else None,
-                "status": state["status"]
-            }))
+            await ws.send_text(json.dumps({"type": "state_update", **current_state()}))
         except Exception:
             pass
         try:
@@ -286,23 +306,34 @@ if HAS_FASTAPI:
                 data = await ws.receive_text()
                 # Handle bot updates from frontend
                 if data.startswith("update_bot:"):
-                    bot_id, payload = data.split(":", 1)
+                    parts = data.split(":", 2)
+                    if len(parts) != 3:
+                        continue
+                    _, bot_id, payload = parts
                     updates = json.loads(payload)
-                    if bot_id in state["bots"]:
-                        bot = state["bots"][bot_id]
-                        if "status" in updates:
-                            bot.status = updates["status"]
-                        if "taskText" in updates:
-                            bot.task_text = updates["taskText"]
-                        await broadcast_state()
+                    if bot_id not in state["bots"] or not isinstance(updates, dict):
+                        continue
+                    bot = state["bots"][bot_id]
+                    if "status" in updates:
+                        try:
+                            bot.status = BotStatus(updates["status"])
+                        except (TypeError, ValueError):
+                            continue
+                    if "taskText" in updates:
+                        if not isinstance(updates["taskText"], str) or len(updates["taskText"]) > 200:
+                            continue
+                        bot.task_text = updates["taskText"]
+                    await broadcast_state()
         except Exception:
-            ws_connections.remove(ws)
+            if ws in ws_connections:
+                ws_connections.remove(ws)
     
     @app.get("/api/stop")
     async def stop_swarm():
-        state["status"] = "stopping"
+        state["status"] = "stopped"
         save_state()
-        return {"status": "stopping"}
+        await broadcast_state()
+        return {"status": "stopped"}
     
     @app.get("/api/logs/{bot_id}")
     async def get_bot_logs(bot_id: str):
@@ -315,38 +346,27 @@ if HAS_FASTAPI:
     @app.get("/api/bots/{bot_id}")
     async def get_bot(bot_id: str):
         if bot_id not in state["bots"]:
-            return {"error": "bot not found"}, 404
+            raise HTTPException(status_code=404, detail="bot not found")
         return state["bots"][bot_id].to_dict()
 
     @app.post("/api/bots/{bot_id}/command")
     async def post_bot_command(bot_id: str, cmd: Dict[str, Any]):
         if bot_id not in state["bots"]:
-            return {"error": "bot not found"}, 404
+            raise HTTPException(status_code=404, detail="bot not found")
         bot = state["bots"][bot_id]
         if "status" in cmd:
             try:
                 bot.status = BotStatus(cmd["status"])
-            except ValueError:
-                return {"error": "invalid status"}, 400
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=422, detail="invalid status")
         if "taskText" in cmd:
+            if not isinstance(cmd["taskText"], str) or len(cmd["taskText"]) > 200:
+                raise HTTPException(status_code=422, detail="taskText must be a string of 200 characters or fewer")
             bot.task_text = cmd["taskText"]
         await broadcast_state()
         return {"status": "ok"}
 
     def main():
-        init_bots()
-        store = StateStore(STATE_STORE_FILE)
-        # Start state persist loop (1s interval)
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        loop.create_task(swarm_loop())
-        loop.create_task(state_persist_loop(store, lambda: {
-            "cycle": state["cycle"],
-            "best_pac": state["best_pac"] if state["best_pac"] != float("inf") else None,
-            "status": state["status"],
-            "started_at": state["started_at"],
-            "bots": {k: v.to_dict() for k, v in state["bots"].items()}
-        }))
         print(f"🏢 SwarmDesk starting on port 8090")
         print(f"   Office: http://localhost:8090")
         print(f"   API:    http://localhost:8090/api/state")
