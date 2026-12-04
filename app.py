@@ -26,10 +26,14 @@ from bots.researcher import ResearcherBot
 from bots.maintenance import MaintenanceBot
 from bots.self_improver import SelfImproverBot
 
+# State store
+from state_store import StateStore, state_persist_loop
+
 # Office path
 OFFICE_PATH = Path(__file__).parent / "office.html"
 LOG_DIR = Path(__file__).parent / "logs"
 STATE_FILE = Path(__file__).parent / "state.json"
+STATE_STORE_FILE = Path(__file__).parent / "state_snapshots.json"
 LOG_DIR.mkdir(exist_ok=True)
 
 # Global state
@@ -307,19 +311,47 @@ if HAS_FASTAPI:
             lines = log_file.read_text().splitlines()[-50:]
             return {"bot_id": bot_id, "lines": lines}
         return {"bot_id": bot_id, "lines": []}
-    
+
+    @app.get("/api/bots/{bot_id}")
+    async def get_bot(bot_id: str):
+        if bot_id not in state["bots"]:
+            return {"error": "bot not found"}, 404
+        return state["bots"][bot_id].to_dict()
+
+    @app.post("/api/bots/{bot_id}/command")
+    async def post_bot_command(bot_id: str, cmd: Dict[str, Any]):
+        if bot_id not in state["bots"]:
+            return {"error": "bot not found"}, 404
+        bot = state["bots"][bot_id]
+        if "status" in cmd:
+            try:
+                bot.status = BotStatus(cmd["status"])
+            except ValueError:
+                return {"error": "invalid status"}, 400
+        if "taskText" in cmd:
+            bot.task_text = cmd["taskText"]
+        await broadcast_state()
+        return {"status": "ok"}
+
     def main():
         init_bots()
+        store = StateStore(STATE_STORE_FILE)
+        # Start state persist loop (1s interval)
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        loop.create_task(swarm_loop())
+        loop.create_task(state_persist_loop(store, lambda: {
+            "cycle": state["cycle"],
+            "best_pac": state["best_pac"] if state["best_pac"] != float("inf") else None,
+            "status": state["status"],
+            "started_at": state["started_at"],
+            "bots": {k: v.to_dict() for k, v in state["bots"].items()}
+        }))
         print(f"🏢 SwarmDesk starting on port 8090")
         print(f"   Office: http://localhost:8090")
         print(f"   API:    http://localhost:8090/api/state")
         print(f"   WS:     ws://localhost:8090/ws")
-        
-        # Start swarm loop
-        asyncio.get_event_loop().run_in_executor(None, lambda: None)  # warm up
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        loop.create_task(swarm_loop())
+        print(f"   Store:  {STATE_STORE_FILE}")
         uvicorn.run(app, host="0.0.0.0", port=8090, log_level="warning")
     
 else:
@@ -372,10 +404,11 @@ else:
                     bot.status = BotStatus.IDLE
                     bot.task_text = "Coffee break ☕"
                 time.sleep(1)
-        
+
         threading.Thread(target=run_swarm, daemon=True).start()
         server = http.server.HTTPServer(("0.0.0.0", 8090), SwarmHandler)
         print(f"🏢 SwarmDesk on http://localhost:8090")
+        print(f"   Store:  {STATE_STORE_FILE}")
         server.serve_forever()
 
 if __name__ == "__main__":
