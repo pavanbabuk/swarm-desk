@@ -31,7 +31,7 @@ If FastAPI is not installed the server falls back to a basic `http.server` on th
 | `architect` | Coordinator | `#ff6b9d` | Plans each experiment cycle |
 | `engineer` | CFA Runner | `#4ecdc4` | Runs 5 CFA episodes per cycle; logs run data |
 | `analyst` | Data Scientist | `#ffe66d` | Tracks PAC metrics, flags new bests & breakthroughs (PAC ≤ 0.001) |
-| `researcher` | Online Research | `#c084fc` | Every 20th cycle: searches arXiv for CFA papers |
+| `researcher` | Online Research | `#c084fc` | Every 20th cycle: searches arXiv for new CFA papers and stores normalized findings |
 | `maintenance` | Cleanup | `#95e1d3` | Every 10th cycle: archives old runs |
 | `self_improver` | Self-Optimization | `#f472b6` | Every 30th cycle: tunes engineer hyperparameters from convergence patterns |
 
@@ -76,6 +76,10 @@ Unknown bots and invalid commands return a non-2xx response instead of being rep
 
 The swarm and snapshot writer are started and stopped by FastAPI's application lifespan, so they
 run on the same event loop as the server and are cleanly cancelled on shutdown.
+
+Research results are written to `research_findings.json`. arXiv Atom feeds are parsed with their
+namespace, titles and abstracts are normalized, and paper/repository IDs are deduplicated across
+cycles so repeated scheduled searches do not grow the file with duplicate findings.
 
 ## Layout
 
