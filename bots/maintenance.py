@@ -10,6 +10,13 @@ class MaintenanceBot(BaseBot):
     def __init__(self, bot_id, name, color, role):
         super().__init__(bot_id, name, color, role)
         self.runs_root = Path("/Users/pavankottu/conserved_field_agent/.runs")
+        self._llm = None
+    
+    async def _get_llm(self):
+        if self._llm is None:
+            from llm_client import LLMClient
+            self._llm = LLMClient(model="claude-haiku-4-5")
+        return self._llm
     
     def cleanup(self, max_age_days: int = 3):
         """Archive runs older than max_age_days."""
@@ -62,3 +69,26 @@ class MaintenanceBot(BaseBot):
             "free_gb": free // 1024**3,
             "low_space": free < 5 * 1024**3
         }
+
+    async def health_check_llm(self, disk: dict = None) -> str:
+        """LLM-powered maintenance report — summarize health and suggest actions."""
+        self.set_status(BotStatus.THINKING, "LLM health check")
+        llm = await self._get_llm()
+        
+        if disk is None:
+            disk = self.check_disk()
+        
+        runs_list = []
+        if self.runs_root.exists():
+            for d in self.runs_root.iterdir():
+                if d.is_dir() and d.name != "archive":
+                    mtime = datetime.fromtimestamp(d.stat().st_mtime)
+                    runs_list.append({"name": d.name, "age_days": (datetime.now() - mtime).days})
+        
+        context = {"disk": disk, "runs": runs_list[:10]}
+        system = "You are the Maintenance Bot. Given disk and run data, report health as JSON: {status: 'ok'|'warning'|'critical', issues: [strings], actions: [strings]}."
+        result = await llm.ask(system, json.dumps(context, indent=2), temperature=0.2, max_tokens=512)
+        
+        if result:
+            self.log(f"LLM health: {result[:100]}...")
+        return result

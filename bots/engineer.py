@@ -12,6 +12,13 @@ class EngineerBot(BaseBot):
         self._cfa_agent = None
         self.run_dir = None
         self.total_episodes = 0
+        self._llm = None
+    
+    async def _get_llm(self):
+        if self._llm is None:
+            from llm_client import LLMClient
+            self._llm = LLMClient(model="claude-sonnet-4-5")
+        return self._llm
     
     def get_agent(self):
         """Lazy-load the CFA agent."""
@@ -69,6 +76,41 @@ class EngineerBot(BaseBot):
         else:
             self.log("Patch: content not found, skipping")
             return False
+
+    async def patch_code_llm(self, file_path: str, description: str, context: dict = None) -> bool:
+        """LLM-powered code patching — generate and apply a patch from a description."""
+        self.set_status(BotStatus.CODE, f"LLM patching {file_path}")
+        llm = await self._get_llm()
+        
+        with open(file_path, "r") as f:
+            original = f.read()
+        
+        system = (
+            "You are the Engineer Bot. You modify Python code to improve CFA agent performance. "
+            "Return ONLY the exact replacement code block — no explanation, no markdown. "
+            "If no change is needed, return the original code unchanged."
+        )
+        user_context = f"File: {file_path}\nDescription: {description}\n\nCurrent code:\n{original[:3000]}"
+        if context:
+            user_context += f"\n\nAdditional context: {json.dumps(context)}"
+        
+        new_code = await llm.ask(system, user_context, temperature=0.1, max_tokens=4096)
+        if not new_code or new_code.strip() == original.strip():
+            self.log("LLM patch: no changes needed")
+            return False
+        
+        # Validate: check the result is valid Python
+        import ast
+        try:
+            ast.parse(new_code)
+        except SyntaxError as e:
+            self.log(f"LLM patch: syntax error, skipping ({str(e)[:40]})")
+            return False
+        
+        with open(file_path, "w") as f:
+            f.write(new_code)
+        self.log(f"LLM patch applied to {file_path}")
+        return True
 
 class FastStableAgent:
     """Fast stable CFA agent fallback — converges without diverging."""

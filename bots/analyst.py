@@ -14,6 +14,13 @@ class AnalystBot(BaseBot):
         self.pac_trend = []
         self.breakthrough_detected = False
         self.baseline_pac = None
+        self._llm = None
+
+    async def _get_llm(self):
+        if self._llm is None:
+            from llm_client import LLMClient
+            self._llm = LLMClient(model="claude-sonnet-4-5")
+        return self._llm
 
     def analyze(self, metrics: dict, cycle: int) -> dict:
         """Analyze metrics from a run cycle."""
@@ -45,6 +52,31 @@ class AnalystBot(BaseBot):
         self.log(f"PAC={current_pac:.6f}, trend={trend}, breakthrough={self.breakthrough_detected}")
         self.set_status(BotStatus.SEARCHING, f"Checking trend: {trend}")
         return result
+
+    async def analyze_llm(self, metrics: dict, cycle: int, recent_pacs: list = None) -> dict:
+        """LLM-powered analysis — interpret trends, suggest next steps."""
+        self.set_status(BotStatus.THINKING, "LLM analyzing results")
+        llm = await self._get_llm()
+        
+        context = {
+            "cycle": cycle,
+            "metrics": metrics,
+            "recent_pacs": (recent_pacs or self.pac_trend[-20:])[-20:],
+            "breakthrough": self.breakthrough_detected
+        }
+        system = (
+            "You are the Analyst Bot. Analyze CFA experiment results. "
+            "Respond as JSON: {trend: 'improving'|'stable'|'diverging'|'stalled', "
+            "diagnosis: string, suggestion: string, priority: 'high'|'medium'|'low', "
+            "should_reset_weights: boolean, suggested_lr: number or null}. "
+            "Be specific in your diagnosis — what's causing the trend?"
+        )
+        result = await llm.ask_json(system, json.dumps(context, indent=2), temperature=0.3)
+        
+        if result:
+            self.log(f"LLM: trend={result.get('trend')}, diag={str(result.get('diagnosis', ''))[:60]}")
+            return result
+        return {}
 
     def analyze_pac_series(self, values: list) -> dict:
         """Analyze PAC series: trend slope, p-value, convergence, best, mean."""

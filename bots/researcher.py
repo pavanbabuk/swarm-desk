@@ -52,6 +52,7 @@ class ResearcherBot(BaseBot):
         self.findings_file = Path(__file__).parent.parent / "research_findings.json"
         self.findings = self._load_findings()
         self.researched = self._finding_keys(self.findings)
+        self._llm = None
 
     def _load_findings(self) -> list[dict]:
         """Load prior findings while treating a missing/corrupt file as empty."""
@@ -95,6 +96,12 @@ class ResearcherBot(BaseBot):
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         with urllib.request.urlopen(req, timeout=15) as resp:
             return parse_arxiv_feed(resp.read().decode("utf-8"))
+
+    async def _get_llm(self):
+        if self._llm is None:
+            from llm_client import LLMClient
+            self._llm = LLMClient(model="claude-sonnet-4-5")
+        return self._llm
 
     def schedule_daily_fetch(self, query: str = "conservation law neural networks physics-informed"):
         """Fetch, summarize, and propose experiments for newly found papers."""
@@ -147,6 +154,26 @@ class ResearcherBot(BaseBot):
             "metric": "mean_pac",
             "summary": summary,
         }
+
+    async def summarize_paper_llm(self, paper: dict) -> dict:
+        """LLM-powered paper summarization — extract key ideas and actionable experiments."""
+        self.set_status(BotStatus.THINKING, f"LLM summarizing: {paper.get('title', '')[:40]}...")
+        llm = await self._get_llm()
+        
+        system = (
+            "You are the Researcher Bot. Given a research paper, extract: "
+            "1) key_idea: 1-sentence core contribution "
+            "2) conservation_relevance: how it relates to PAC / conservation-law learning "
+            "3) actionable_experiment: a concrete CFA experiment config {lr, n_modules, module_dim, epochs, note} "
+            "4) risk: what could go wrong. "
+            "Respond as JSON."
+        )
+        user = json.dumps(paper, indent=2)
+        result = await llm.ask_json(system, user, temperature=0.3)
+        
+        if result:
+            self.log(f"LLM summary: {str(result.get('key_idea', ''))[:60]}")
+        return result
 
     def propose_experiment(self, query: str) -> Path:
         """Write an experiment proposal to research/proposals/."""
