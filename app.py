@@ -68,7 +68,9 @@ state = {
     "cycle": 0,
     "best_pac": float("inf"),
     "started_at": None,
-    "status": "stopped"
+    "status": "stopped",
+    "pac_history": [],
+    "last_metrics": {}
 }
 
 # WebSocket connections
@@ -180,11 +182,34 @@ async def swarm_loop():
         # Per-cycle seed
         seed = get_cycle_seed(state["cycle"], base_seed=42)
 
-        # ---- PHASE 1: ARCHITECT plans ----
+        # ---- PHASE 1: ARCHITECT plans (LLM-powered) ----
         architect.status = BotStatus.THINKING
-        architect.task_text = f"Cycle {state['cycle']}: Planning experiment"
-        architect.log(f"Cycle {state['cycle']} starting")
+        architect.task_text = f"Cycle {state['cycle']}: LLM planning experiment"
+        architect.log(f"Cycle {state['cycle']} starting — LLM planning")
         await broadcast_state()
+
+        # Get LLM plan
+        recent_pacs = [m.get("mean_pac", 0) for m in state.get("pac_history", [])[-20:]]
+        llm_plan = await architect.plan_experiment_llm(
+            best_pac=state["best_pac"],
+            cycles=state["cycle"],
+            metrics=state.get("last_metrics", {}),
+            recent_trend=recent_pacs
+        )
+        if llm_plan:
+            architect.log(f"LLM plan: lr={llm_plan.get('lr')}, n_modules={llm_plan.get('n_modules')}, module_dim={llm_plan.get('module_dim')}, note={str(llm_plan.get('note',''))[:40]}")
+        else:
+            llm_plan = architect.plan_experiment(seed, state["cycle"])
+            architect.log(f"Heuristic plan: lr={llm_plan.get('lr')}, n_modules={llm_plan.get('n_modules')}")
+
+        # Apply LLM plan to engineer's agent
+        if "lr" in llm_plan:
+            cfa_agent.lr = float(llm_plan["lr"])
+        if "n_modules" in llm_plan:
+            cfa_agent.n_modules = int(llm_plan["n_modules"])
+        if "module_dim" in llm_plan:
+            cfa_agent.module_dim = int(llm_plan["module_dim"])
+
         await asyncio.sleep(0.3)
 
         # Researcher occasionally
@@ -207,17 +232,20 @@ async def swarm_loop():
             researcher.status = BotStatus.IDLE
             researcher.task_text = "Research complete"
 
-        # Self-improver occasionally
+        # Self-improver occasionally (LLM-powered)
         if state["cycle"] % 30 == 0:
             improver.status = BotStatus.THINKING
-            improver.task_text = "Analyzing convergence patterns"
-            improver.log(f"Evaluating improvement strategies (best PAC: {state['best_pac']:.4f})")
+            improver.task_text = "LLM analyzing convergence patterns"
+            improver.log(f"Evaluating LLM improvement strategies (best PAC: {state['best_pac']:.4f})")
             try:
-                improver.improve(engineer, state["best_pac"])
+                recent_pacs = [m.get("mean_pac", 0) for m in state.get("pac_history", [])[-20:]]
+                llm_config = await improver.improve_llm(engineer, state["best_pac"], recent_pacs, state.get("last_metrics", {}))
+                if llm_config:
+                    improver.log(f"LLM improve: lr={llm_config.get('engineer_lr')}, reset={llm_config.get('reset_weights')}")
                 improver.status = BotStatus.CODE
-                improver.task_text = "Applying optimizations"
+                improver.task_text = "Applying LLM optimizations"
             except Exception as e:
-                improver.log(f"Improve failed: {e}")
+                improver.log(f"LLM improve failed: {e}")
                 improver.status = BotStatus.IDLE
             await broadcast_state()
             await asyncio.sleep(0.5)
@@ -303,6 +331,21 @@ async def swarm_loop():
         if state["cycle"] % 5 == 0:
             engineer.save_run_data(metrics, state["cycle"])
             save_state()
+
+        # LLM analysis
+        analyst_llm_result = await analyst.analyze_llm(metrics, state["cycle"], recent_pacs)
+        if analyst_llm_result:
+            state["last_metrics"] = metrics
+            pac_history = state.get("pac_history", [])
+            pac_history.append({"mean_pac": current_pac, "cycle": state["cycle"]})
+            state["pac_history"] = pac_history[-50:]
+            # Apply LLM suggestions
+            if analyst_llm_result.get("should_reset_weights") and state["cycle"] % 50 == 0:
+                cfa_agent.reset_weights()
+                analyst.log("LLM: weight reset applied")
+            if analyst_llm_result.get("suggested_lr"):
+                cfa_agent.lr = float(analyst_llm_result["suggested_lr"])
+                analyst.log(f"LLM: lr set to {cfa_agent.lr}")
 
         analyst.status = BotStatus.SEARCHING
         analyst.task_text = "Checking convergence"
