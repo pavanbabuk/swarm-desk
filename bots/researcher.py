@@ -8,6 +8,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
+from typing import Optional
 
 from .base import BaseBot, BotStatus
 
@@ -16,7 +17,7 @@ ARXIV_ENDPOINT = "https://export.arxiv.org/api/query"
 USER_AGENT = "SwarmDesk-Researcher/1.0"
 
 
-def _text(element: ET.Element | None, default: str = "") -> str:
+def _text(element: Optional[ET.Element], default: str = "") -> str:
     """Return normalized text from an XML element."""
     if element is None or element.text is None:
         return default
