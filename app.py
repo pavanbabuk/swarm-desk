@@ -1,13 +1,30 @@
-"""SwarmDesk — Autonomous CFA Research Swarm with Live Office UI"""
-import asyncio, json, time, logging, os, sys
-from contextlib import asynccontextmanager
+"""
+SwarmDesk — Autonomous CFA Research Swarm with Live Office UI
+Phase 1: Harden the Loop
+
+Features:
+- Structured experiment logging (JSONL, bounded rotation)
+- Best PAC + config persistence (survive restarts)
+- Bot ↔ CFA bidirectional commands (thread-safe queue, GET /api/commands)
+- Watchdog auto-restart with exponential backoff
+
+Command Protocol:
+- Commands are enqueued via POST /api/bots/{bot_id}/command or WebSocket "command:"
+- CFA runner polls GET /api/commands to drain queue
+- Command schema: { "name": str, "bot_id": str, "timestamp": str, "payload": dict }
+- The CFA runner (EngineerBot) executes commands and returns results via its own API
+"""
+
+import asyncio, json, time, logging, os, sys, argparse, signal
+from collections import deque
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
+import threading
 
 # Try FastAPI + WebSocket
 try:
-    from fastapi import FastAPI, HTTPException, WebSocket
+    from fastapi import FastAPI, WebSocket
     from fastapi.responses import HTMLResponse, FileResponse
     from fastapi.staticfiles import StaticFiles
     import uvicorn
@@ -30,12 +47,20 @@ from bots.self_improver import SelfImproverBot
 # State store
 from state_store import StateStore, state_persist_loop
 
+# Experiment logger
+from experiment_log import ExperimentLogger, get_cycle_seed, cfa_config_to_dict
+
+# Watchdog
+from watchdog import Watchdog
+
 # Office path
 OFFICE_PATH = Path(__file__).parent / "office.html"
 LOG_DIR = Path(__file__).parent / "logs"
 STATE_FILE = Path(__file__).parent / "state.json"
 STATE_STORE_FILE = Path(__file__).parent / "state_snapshots.json"
+EXPERIMENT_LOG_DIR = Path(__file__).parent / "experiment_log"
 LOG_DIR.mkdir(exist_ok=True)
+EXPERIMENT_LOG_DIR.mkdir(exist_ok=True)
 
 # Global state
 state = {
@@ -48,22 +73,21 @@ state = {
 
 # WebSocket connections
 ws_connections: list = []
-swarm_task = None
-persist_task = None
 
-def current_state() -> Dict[str, Any]:
-    """Return the JSON-safe state shared by HTTP, WebSocket, and snapshots."""
-    return {
-        "cycle": state["cycle"],
-        "best_pac": state["best_pac"] if state["best_pac"] != float("inf") else None,
-        "status": state["status"],
-        "started_at": state["started_at"],
-        "bots": {k: v.to_dict() for k, v in state["bots"].items()}
-    }
+# Command queue (thread-safe: deque + lock)
+command_queue: deque = deque()
+command_lock = threading.Lock()
+
 
 async def broadcast_state():
     """Send current state to all connected WebSocket clients."""
-    payload = json.dumps({"type": "state_update", **current_state()})
+    payload = json.dumps({
+        "type": "state_update",
+        "bots": {k: v.to_dict() for k, v in state["bots"].items()},
+        "cycle": state["cycle"],
+        "best_pac": state["best_pac"] if state["best_pac"] != float("inf") else None,
+        "status": state["status"]
+    })
     dead = []
     for ws in ws_connections:
         try:
@@ -71,8 +95,8 @@ async def broadcast_state():
         except Exception:
             dead.append(ws)
     for d in dead:
-        if d in ws_connections:
-            ws_connections.remove(d)
+        ws_connections.remove(d)
+
 
 def save_state():
     """Persist state to JSON."""
@@ -83,22 +107,21 @@ def save_state():
         "started_at": state["started_at"],
         "bots": {k: v.to_dict() for k, v in state["bots"].items()}
     }
-    with open(STATE_FILE, "w", encoding="utf-8") as f:
+    with open(STATE_FILE, "w") as f:
         json.dump(serializable, f, indent=2)
+
 
 def load_state():
     """Load state from JSON."""
     global state
     if STATE_FILE.exists():
-        try:
-            with open(STATE_FILE, encoding="utf-8") as f:
-                data = json.load(f)
-        except (OSError, json.JSONDecodeError):
-            return
+        with open(STATE_FILE) as f:
+            data = json.load(f)
         state["cycle"] = data.get("cycle", 0)
         state["best_pac"] = data.get("best_pac", float("inf"))
         state["status"] = data.get("status", "stopped")
         state["started_at"] = data.get("started_at")
+
 
 # ---- Initialize bots ----
 def init_bots():
@@ -113,10 +136,20 @@ def init_bots():
     }
     state["bots"] = bots
     load_state()
+    # Load best PAC + config from disk
+    store = StateStore(STATE_STORE_FILE)
+    loaded = store.load_config()
+    if loaded:
+        best_pac, config = loaded
+        if best_pac < state["best_pac"]:
+            state["best_pac"] = best_pac
+            # TODO: apply config to CFA agent if needed
+            print(f"📂 Loaded best PAC {best_pac:.6f} from config_best.json")
     print(f"Initialized {len(bots)} bots")
     for bid, bot in bots.items():
         bot.log(f"Bot {bot.name} ({bid}) initialized")
         bot.status = BotStatus.IDLE
+
 
 # ---- Main swarm loop ----
 async def swarm_loop():
@@ -125,29 +158,35 @@ async def swarm_loop():
     state["status"] = "running"
     state["started_at"] = datetime.now().isoformat()
     print(f"🚀 Swarm started at {state['started_at']}")
-    
+
     architect = state["bots"]["architect"]
     engineer = state["bots"]["engineer"]
     analyst = state["bots"]["analyst"]
     researcher = state["bots"]["researcher"]
     maintenance = state["bots"]["maintenance"]
     improver = state["bots"]["self_improver"]
-    
+
     cfa_agent = engineer.get_agent()
     input_seq = list(range(10))
     goals = [i % 4 for i in input_seq]
-    
+
+    # Experiment logger
+    logger = ExperimentLogger(EXPERIMENT_LOG_DIR)
+
     while state["status"] == "running":
         cycle_start = time.time()
         state["cycle"] += 1
-        
+
+        # Per-cycle seed
+        seed = get_cycle_seed(state["cycle"], base_seed=42)
+
         # ---- PHASE 1: ARCHITECT plans ----
         architect.status = BotStatus.THINKING
         architect.task_text = f"Cycle {state['cycle']}: Planning experiment"
         architect.log(f"Cycle {state['cycle']} starting")
         await broadcast_state()
         await asyncio.sleep(0.3)
-        
+
         # Researcher occasionally
         if state["cycle"] % 20 == 1:
             researcher.status = BotStatus.SEARCHING
@@ -167,7 +206,7 @@ async def swarm_loop():
             await asyncio.sleep(0.5)
             researcher.status = BotStatus.IDLE
             researcher.task_text = "Research complete"
-        
+
         # Self-improver occasionally
         if state["cycle"] % 30 == 0:
             improver.status = BotStatus.THINKING
@@ -184,7 +223,7 @@ async def swarm_loop():
             await asyncio.sleep(0.5)
             improver.status = BotStatus.IDLE
             improver.task_text = "Idle"
-        
+
         # Maintenance occasionally
         if state["cycle"] % 10 == 0:
             maintenance.status = BotStatus.CODE
@@ -198,35 +237,44 @@ async def swarm_loop():
             await asyncio.sleep(0.3)
             maintenance.status = BotStatus.IDLE
             maintenance.task_text = "Monitoring"
-        
+
         # ---- PHASE 2: ENGINEER runs CFA ----
         engineer.status = BotStatus.EXECUTING
         engineer.task_text = f"Running 5 CFA episodes"
         await broadcast_state()
-        
+
         for ep in range(5):
             result = cfa_agent.run_episode(input_seq, goals)
             engineer.log(f"Ep {cfa_agent.episode}: PAC={result['avg_pac_residual']:.6f}, Reward={result['total_reward']:.4f}")
             if cfa_agent.episode % 10 == 0:
                 await broadcast_state()
-        
+
         engineer.status = BotStatus.CODE
         engineer.task_text = f"Logging {cfa_agent.episode} episodes"
         await broadcast_state()
         await asyncio.sleep(0.3)
-        
+
         # ---- PHASE 3: ANALYST processes ----
         analyst.status = BotStatus.READING
         analyst.task_text = "Processing PAC metrics"
         await broadcast_state()
         await asyncio.sleep(0.5)
-        
+
         metrics = cfa_agent.get_metrics_summary()
         current_pac = metrics.get("mean_pac", state["best_pac"])
-        
+
         if current_pac < state["best_pac"]:
             state["best_pac"] = current_pac
             analyst.log(f"🎯 NEW BEST PAC: {current_pac:.6f}")
+            # Persist best PAC + config
+            store = StateStore(STATE_STORE_FILE)
+            config_dict = cfa_config_to_dict(cfa_agent.config) if hasattr(cfa_agent, 'config') else {
+                "n_modules": cfa_agent.n_modules,
+                "module_dim": cfa_agent.module_dim,
+                "lr": cfa_agent.lr,
+                "fallback": "FastStableAgent"
+            }
+            store.save_config(state["best_pac"], config_dict)
             if current_pac <= 0.001:
                 analyst.log("🏆 BREAKTHROUGH! PAC <= 0.001 achieved!")
                 for bot in state["bots"].values():
@@ -236,69 +284,96 @@ async def swarm_loop():
                 await asyncio.sleep(3)
         else:
             analyst.log(f"PAC: {current_pac:.6f} (best: {state['best_pac']:.6f})")
-        
+
+        # Log experiment
+        logger.log(
+            cycle=state["cycle"],
+            pac=current_pac,
+            best_pac=state["best_pac"],
+            hyperparams=cfa_config_to_dict(cfa_agent.config) if hasattr(cfa_agent, 'config') else {
+                "n_modules": cfa_agent.n_modules,
+                "module_dim": cfa_agent.module_dim,
+                "lr": cfa_agent.lr,
+                "fallback": "FastStableAgent"
+            },
+            seed=seed,
+        )
+
         # Save run data
         if state["cycle"] % 5 == 0:
             engineer.save_run_data(metrics, state["cycle"])
             save_state()
-        
+
         analyst.status = BotStatus.SEARCHING
         analyst.task_text = "Checking convergence"
         await broadcast_state()
         await asyncio.sleep(0.3)
-        
+
         # ---- PHASE 4: All idle ----
         for bot in state["bots"].values():
             if bot.status in [BotStatus.CODE, BotStatus.EXECUTING, BotStatus.THINKING, BotStatus.READING, BotStatus.SEARCHING]:
                 bot.status = BotStatus.IDLE
                 bot.task_text = "Coffee break ☕"
-        
+
         await broadcast_state()
-        
+
         # Pace
         elapsed = time.time() - cycle_start
         sleep_time = max(0.5, 3.0 - elapsed)
         await asyncio.sleep(sleep_time)
 
+
+# ---- Command queue API ----
+def enqueue_command(name: str, bot_id: str, payload: Optional[Dict[str, Any]] = None):
+    """Enqueue a command for the CFA runner to poll."""
+    cmd = {
+        "name": name,
+        "bot_id": bot_id,
+        "timestamp": datetime.utcnow().isoformat() + "Z",
+        "payload": payload or {}
+    }
+    with command_lock:
+        command_queue.append(cmd)
+
+
+def drain_commands() -> List[Dict[str, Any]]:
+    """Drain and return all queued commands."""
+    with command_lock:
+        cmds = list(command_queue)
+        command_queue.clear()
+        return cmds
+
+
 # ---- HTTP/Server setup ----
 if HAS_FASTAPI:
-    @asynccontextmanager
-    async def lifespan(_app):
-        global swarm_task, persist_task
-        init_bots()
-        store = StateStore(STATE_STORE_FILE)
-        swarm_task = asyncio.create_task(swarm_loop())
-        persist_task = asyncio.create_task(state_persist_loop(store, current_state))
-        try:
-            yield
-        finally:
-            state["status"] = "stopped"
-            for task in (swarm_task, persist_task):
-                if task:
-                    task.cancel()
-            await asyncio.gather(
-                *(task for task in (swarm_task, persist_task) if task),
-                return_exceptions=True,
-            )
-            save_state()
+    app = FastAPI()
 
-    app = FastAPI(lifespan=lifespan)
-    
     @app.get("/")
     async def root():
         return FileResponse(OFFICE_PATH)
-    
+
     @app.get("/api/state")
     async def get_state():
-        return current_state()
-    
+        return {
+            "cycle": state["cycle"],
+            "best_pac": state["best_pac"] if state["best_pac"] != float("inf") else None,
+            "status": state["status"],
+            "bots": {k: v.to_dict() for k, v in state["bots"].items()}
+        }
+
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket):
         await ws.accept()
         ws_connections.append(ws)
         # Send initial state
         try:
-            await ws.send_text(json.dumps({"type": "state_update", **current_state()}))
+            await ws.send_text(json.dumps({
+                "type": "state_update",
+                "bots": {k: v.to_dict() for k, v in state["bots"].items()},
+                "cycle": state["cycle"],
+                "best_pac": state["best_pac"] if state["best_pac"] != float("inf") else None,
+                "status": state["status"]
+            }))
         except Exception:
             pass
         try:
@@ -306,35 +381,32 @@ if HAS_FASTAPI:
                 data = await ws.receive_text()
                 # Handle bot updates from frontend
                 if data.startswith("update_bot:"):
-                    parts = data.split(":", 2)
-                    if len(parts) != 3:
-                        continue
-                    _, bot_id, payload = parts
+                    bot_id, payload = data.split(":", 1)
                     updates = json.loads(payload)
-                    if bot_id not in state["bots"] or not isinstance(updates, dict):
-                        continue
-                    bot = state["bots"][bot_id]
-                    if "status" in updates:
-                        try:
-                            bot.status = BotStatus(updates["status"])
-                        except (TypeError, ValueError):
-                            continue
-                    if "taskText" in updates:
-                        if not isinstance(updates["taskText"], str) or len(updates["taskText"]) > 200:
-                            continue
-                        bot.task_text = updates["taskText"]
-                    await broadcast_state()
+                    if bot_id in state["bots"]:
+                        bot = state["bots"][bot_id]
+                        if "status" in updates:
+                            bot.status = updates["status"]
+                        if "taskText" in updates:
+                            bot.task_text = updates["taskText"]
+                        await broadcast_state()
+                # Handle command enqueuing
+                elif data.startswith("command:"):
+                    try:
+                        _, payload = data.split(":", 1)
+                        cmd = json.loads(payload)
+                        enqueue_command(cmd.get("name", "unknown"), cmd.get("bot_id", "unknown"), cmd.get("payload", {}))
+                    except Exception as e:
+                        print(f"[ws] command parse error: {e}")
         except Exception:
-            if ws in ws_connections:
-                ws_connections.remove(ws)
-    
+            ws_connections.remove(ws)
+
     @app.get("/api/stop")
     async def stop_swarm():
-        state["status"] = "stopped"
+        state["status"] = "stopping"
         save_state()
-        await broadcast_state()
-        return {"status": "stopped"}
-    
+        return {"status": "stopping"}
+
     @app.get("/api/logs/{bot_id}")
     async def get_bot_logs(bot_id: str):
         log_file = LOG_DIR / f"{bot_id}.log"
@@ -346,34 +418,75 @@ if HAS_FASTAPI:
     @app.get("/api/bots/{bot_id}")
     async def get_bot(bot_id: str):
         if bot_id not in state["bots"]:
-            raise HTTPException(status_code=404, detail="bot not found")
+            return {"error": "bot not found"}, 404
         return state["bots"][bot_id].to_dict()
 
     @app.post("/api/bots/{bot_id}/command")
     async def post_bot_command(bot_id: str, cmd: Dict[str, Any]):
         if bot_id not in state["bots"]:
-            raise HTTPException(status_code=404, detail="bot not found")
+            return {"error": "bot not found"}, 404
         bot = state["bots"][bot_id]
         if "status" in cmd:
             try:
                 bot.status = BotStatus(cmd["status"])
-            except (TypeError, ValueError):
-                raise HTTPException(status_code=422, detail="invalid status")
+            except ValueError:
+                return {"error": "invalid status"}, 400
         if "taskText" in cmd:
-            if not isinstance(cmd["taskText"], str) or len(cmd["taskText"]) > 200:
-                raise HTTPException(status_code=422, detail="taskText must be a string of 200 characters or fewer")
             bot.task_text = cmd["taskText"]
+        # Also enqueue for CFA runner
+        enqueue_command(cmd.get("command", "bot_update"), bot_id, cmd)
         await broadcast_state()
         return {"status": "ok"}
 
+    @app.get("/api/commands")
+    async def get_commands():
+        """Drain and return queued commands for CFA runner to poll."""
+        return drain_commands()
+
+    # Startup event to launch background tasks
+    @app.on_event("startup")
+    async def startup_event():
+        init_bots()
+        store = StateStore(STATE_STORE_FILE)
+        # Start background tasks
+        asyncio.create_task(swarm_loop())
+        asyncio.create_task(state_persist_loop(store, lambda: {
+            "cycle": state["cycle"],
+            "best_pac": state["best_pac"] if state["best_pac"] != float("inf") else None,
+            "status": state["status"],
+            "started_at": state["started_at"],
+            "bots": {k: v.to_dict() for k, v in state["bots"].items()}
+        }))
+
     def main():
-        print(f"🏢 SwarmDesk starting on port 8090")
-        print(f"   Office: http://localhost:8090")
-        print(f"   API:    http://localhost:8090/api/state")
-        print(f"   WS:     ws://localhost:8090/ws")
-        print(f"   Store:  {STATE_STORE_FILE}")
-        uvicorn.run(app, host="0.0.0.0", port=8090, log_level="warning")
-    
+        parser = argparse.ArgumentParser(description="SwarmDesk CFA Research Swarm")
+        parser.add_argument("--port", type=int, default=8099, help="Port to run on (default 8099)")
+        parser.add_argument("--no-watchdog", action="store_true", help="Disable watchdog auto-restart")
+        args = parser.parse_args()
+
+        if not args.no_watchdog:
+            # Watchdog spawns uvicorn as subprocess
+            watchdog = Watchdog(
+                command=[sys.executable, "-m", "uvicorn", "app:app", "--port", str(args.port)],
+                max_restarts=10,
+                window_seconds=600,
+                base_delay=1.0,
+                max_delay=32.0,
+                log_path=LOG_DIR / "watchdog.log",
+            )
+            # Run watchdog in asyncio loop
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            try:
+                loop.run_until_complete(watchdog.start())
+            except KeyboardInterrupt:
+                watchdog.stop()
+            finally:
+                loop.close()
+        else:
+            # Run uvicorn directly
+            uvicorn.run(app, host="0.0.0.0", port=args.port, log_level="warning")  # type: ignore[reportPossiblyUnboundVariable]
+
 else:
     def main():
         init_bots()
@@ -381,7 +494,7 @@ else:
         print("   Falling back to basic HTTP server")
         # Basic fallback
         import http.server, threading
-        
+
         class SwarmHandler(http.server.SimpleHTTPRequestHandler):
             def do_GET(self):
                 if self.path == "/":
@@ -399,7 +512,7 @@ else:
                     }).encode())
                 else:
                     super().do_GET()
-        
+
         # Run swarm in thread
         def run_swarm():
             import time
@@ -430,6 +543,7 @@ else:
         print(f"🏢 SwarmDesk on http://localhost:8090")
         print(f"   Store:  {STATE_STORE_FILE}")
         server.serve_forever()
+
 
 if __name__ == "__main__":
     main()

@@ -6,6 +6,7 @@ import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from datetime import datetime
 from pathlib import Path
 
 from .base import BaseBot, BotStatus
@@ -83,28 +84,96 @@ class ResearcherBot(BaseBot):
         self.researched.add(key)
         return True
 
+    def _fetch_papers(self, query: str) -> list[dict]:
+        params = urllib.parse.urlencode({
+            "search_query": f"all:{query}",
+            "start": 0,
+            "max_results": 5,
+        })
+        url = f"{ARXIV_ENDPOINT}?{params}"
+        self.log(f"Querying arXiv: {url[:80]}...")
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return parse_arxiv_feed(resp.read().decode("utf-8"))
+
+    def schedule_daily_fetch(self, query: str = "conservation law neural networks physics-informed"):
+        """Fetch, summarize, and propose experiments for newly found papers."""
+        try:
+            papers = self._fetch_papers(query)
+        except (ET.ParseError, OSError, ValueError) as e:
+            self.log(f"arXiv search failed: {str(e)[:60]}")
+            return []
+
+        added = 0
+        for paper in papers[:3]:
+            summary = self._summarize_paper(paper)
+            experiment = self._propose_experiment(paper, summary)
+            if self._add_finding({
+                "source": "arxiv",
+                "query": query,
+                "paper": paper,
+                "summary": summary,
+                "experiment": experiment,
+                "timestamp": datetime.utcnow().isoformat(),
+            }, paper["id"]):
+                added += 1
+        if added:
+            self.save_findings()
+        self.log(f"Found {len(papers)} papers on arXiv ({added} new)")
+        return papers
+
+    def _summarize_paper(self, paper: dict) -> str:
+        """Summarize a paper into a concise idea and experiment context."""
+        abstract = paper.get("abstract", "")
+        concepts = [
+            phrase for phrase in ["neural network", "physics-informed", "conservation law", "PAC learning", "CFA"]
+            if phrase.lower() in abstract.lower()
+        ]
+        concept_str = ", ".join(dict.fromkeys(concepts)) if concepts else "ML for physics"
+        return f"{paper.get('title', 'Untitled')}: {abstract[:100]}... Key idea: {concept_str}."
+
+    def _propose_experiment(self, paper: dict, summary: str) -> dict:
+        """Propose a reproducible baseline experiment from a paper summary."""
+        return {
+            "hypothesis": f"Paper suggests {paper.get('title', 'approach')} may improve CFA PAC.",
+            "config": {
+                "seed": int(time.time()),
+                "n_modules": 3,
+                "module_dim": 64,
+                "lr": 0.01,
+                "epochs": 100,
+                "paper_id": paper.get("id", ""),
+            },
+            "metric": "mean_pac",
+            "summary": summary,
+        }
+
+    def propose_experiment(self, query: str) -> Path:
+        """Write an experiment proposal to research/proposals/."""
+        proposals_dir = Path(__file__).parent.parent / "research" / "proposals"
+        proposals_dir.mkdir(parents=True, exist_ok=True)
+        timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+        safe_query = re.sub(r"[^A-Za-z0-9_-]+", "_", query).strip("_") or "query"
+        path = proposals_dir / f"proposal_{safe_query}_{timestamp}.json"
+        paper = {"title": query, "abstract": "", "id": "", "published": ""}
+        summary = self._summarize_paper(paper)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(self._propose_experiment(paper, summary), f, indent=2)
+        self.log(f"Experiment proposal written: {path}")
+        return path
+
     def do_research(self, query: str = "conservation law neural networks physics-informed"):
         """Search arXiv and persist only papers not previously seen."""
         self.set_status(BotStatus.SEARCHING, f"Searching: {query[:40]}...")
         try:
-            params = urllib.parse.urlencode({
-                "search_query": f"all:{query}",
-                "start": 0,
-                "max_results": 5,
-            })
-            url = f"{ARXIV_ENDPOINT}?{params}"
-            self.log(f"Querying arXiv: {url[:80]}...")
-            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                papers = parse_arxiv_feed(resp.read().decode("utf-8"))
-
+            papers = self._fetch_papers(query)
             added = 0
             for paper in papers:
                 if self._add_finding({
                     "source": "arxiv",
                     "query": query,
                     "paper": paper,
-                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                    "timestamp": datetime.utcnow().isoformat(),
                 }, paper["id"]):
                     added += 1
                     self.log(f"  • {paper['title'][:60]}")
@@ -122,11 +191,7 @@ class ResearcherBot(BaseBot):
         self.set_status(BotStatus.SEARCHING, f"GitHub: {query[:30]}...")
         repos = []
         try:
-            params = urllib.parse.urlencode({
-                "q": query,
-                "per_page": 5,
-                "sort": "stars",
-            })
+            params = urllib.parse.urlencode({"q": query, "per_page": 5, "sort": "stars"})
             url = f"https://api.github.com/search/repositories?{params}"
             req = urllib.request.Request(url, headers={
                 "User-Agent": USER_AGENT,
@@ -143,7 +208,7 @@ class ResearcherBot(BaseBot):
                     "repo": name,
                     "stars": repo.get("stargazers_count", 0),
                     "url": repo.get("html_url", ""),
-                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                    "timestamp": datetime.utcnow().isoformat(),
                 }, name):
                     added += 1
                     self.log(f"  • {name} ({repo.get('stargazers_count', 0)}★)")
@@ -156,7 +221,7 @@ class ResearcherBot(BaseBot):
             return 0
 
     def save_findings(self):
-        """Persist research findings atomically enough for a single bot writer."""
+        """Persist research findings for the next scheduled cycle."""
         self.findings_file.parent.mkdir(parents=True, exist_ok=True)
         with open(self.findings_file, "w", encoding="utf-8") as f:
             json.dump(self.findings, f, indent=2)
