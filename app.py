@@ -97,7 +97,8 @@ async def broadcast_state():
         except Exception:
             dead.append(ws)
     for d in dead:
-        ws_connections.remove(d)
+        if d in ws_connections:
+            ws_connections.remove(d)
 
 
 def save_state():
