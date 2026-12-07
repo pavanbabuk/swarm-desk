@@ -184,183 +184,203 @@ async def swarm_loop():
         # Per-cycle seed
         seed = get_cycle_seed(state["cycle"], base_seed=42)
 
-        # ---- PHASE 1: ARCHITECT plans (LLM-powered) ----
-        architect.status = BotStatus.THINKING
-        architect.task_text = f"Cycle {state['cycle']}: LLM planning experiment"
-        architect.log(f"Cycle {state['cycle']} starting — LLM planning")
-        await broadcast_state()
-
-        # Get LLM plan
-        recent_pacs = [m.get("mean_pac", 0) for m in state.get("pac_history", [])[-20:]]
-        llm_plan = await architect.plan_experiment_llm(
-            best_pac=state["best_pac"],
-            cycles=state["cycle"],
-            metrics=state.get("last_metrics", {}),
-            recent_trend=recent_pacs
-        )
-        if llm_plan:
-            architect.log(f"LLM plan: lr={llm_plan.get('lr')}, n_modules={llm_plan.get('n_modules')}, module_dim={llm_plan.get('module_dim')}, note={str(llm_plan.get('note',''))[:40]}")
-        else:
-            llm_plan = architect.plan_experiment(seed, state["cycle"])
-            architect.log(f"Heuristic plan: lr={llm_plan.get('lr')}, n_modules={llm_plan.get('n_modules')}")
-
-        # Apply LLM plan to engineer's agent
-        if "lr" in llm_plan:
-            cfa_agent.lr = float(llm_plan["lr"])
-        if "n_modules" in llm_plan:
-            cfa_agent.n_modules = int(llm_plan["n_modules"])
-        if "module_dim" in llm_plan:
-            cfa_agent.module_dim = int(llm_plan["module_dim"])
-
-        await asyncio.sleep(0.3)
-
-        # Researcher occasionally
-        if state["cycle"] % 20 == 1:
-            researcher.status = BotStatus.SEARCHING
-            researcher.task_text = "Searching arXiv for CFA papers"
-            researcher.log("Starting online research")
+        try:
+            # ---- PHASE 1: ARCHITECT plans (LLM-powered) ----
+            architect.status = BotStatus.THINKING
+            architect.task_text = f"Cycle {state['cycle']}: LLM planning experiment"
+            architect.log(f"Cycle {state['cycle']} starting — LLM planning")
             await broadcast_state()
-            await asyncio.sleep(0.5)
-            try:
-                researcher.do_research()
-                researcher.status = BotStatus.READING
-                researcher.task_text = "Analyzing research findings"
-            except Exception as e:
-                researcher.status = BotStatus.ERROR
-                researcher.task_text = f"Research failed: {str(e)[:30]}"
-                researcher.log(f"Error: {e}")
-            await broadcast_state()
-            await asyncio.sleep(0.5)
-            researcher.status = BotStatus.IDLE
-            researcher.task_text = "Research complete"
 
-        # Self-improver occasionally (LLM-powered)
-        if state["cycle"] % 30 == 0:
-            improver.status = BotStatus.THINKING
-            improver.task_text = "LLM analyzing convergence patterns"
-            improver.log(f"Evaluating LLM improvement strategies (best PAC: {state['best_pac']:.4f})")
-            try:
-                recent_pacs = [m.get("mean_pac", 0) for m in state.get("pac_history", [])[-20:]]
-                llm_config = await improver.improve_llm(engineer, state["best_pac"], recent_pacs, state.get("last_metrics", {}))
-                if llm_config:
-                    improver.log(f"LLM improve: lr={llm_config.get('engineer_lr')}, reset={llm_config.get('reset_weights')}")
-                improver.status = BotStatus.CODE
-                improver.task_text = "Applying LLM optimizations"
-            except Exception as e:
-                improver.log(f"LLM improve failed: {e}")
+            # Get LLM plan
+            recent_pacs = [m.get("mean_pac", 0) for m in state.get("pac_history", [])[-20:]]
+            llm_plan = await architect.plan_experiment_llm(
+                best_pac=state["best_pac"],
+                cycles=state["cycle"],
+                metrics=state.get("last_metrics", {}),
+                recent_trend=recent_pacs
+            )
+            if llm_plan:
+                architect.log(f"LLM plan: lr={llm_plan.get('lr')}, n_modules={llm_plan.get('n_modules')}, module_dim={llm_plan.get('module_dim')}, note={str(llm_plan.get('note',''))[:40]}")
+            else:
+                llm_plan = architect.plan_experiment(seed, state["cycle"])
+                architect.log(f"Heuristic plan: lr={llm_plan.get('lr')}, n_modules={llm_plan.get('n_modules')}")
+
+            # Apply LLM plan to engineer's agent
+            n_modules_before = cfa_agent.n_modules
+            module_dim_before = cfa_agent.module_dim
+            if "lr" in llm_plan:
+                cfa_agent.lr = float(llm_plan["lr"])
+            if "n_modules" in llm_plan:
+                cfa_agent.n_modules = int(llm_plan["n_modules"])
+            if "module_dim" in llm_plan:
+                cfa_agent.module_dim = int(llm_plan["module_dim"])
+            # Resize weights if dimensions changed
+            if hasattr(cfa_agent, "_resize_weights") and (cfa_agent.n_modules != n_modules_before or cfa_agent.module_dim != module_dim_before):
+                cfa_agent._resize_weights()
+                architect.log(f"Resized agent: n_modules={cfa_agent.n_modules}, module_dim={cfa_agent.module_dim}")
+
+            await asyncio.sleep(0.3)
+
+            # Researcher occasionally
+            if state["cycle"] % 20 == 1:
+                researcher.status = BotStatus.SEARCHING
+                researcher.task_text = "Searching arXiv for CFA papers"
+                researcher.log("Starting online research")
+                await broadcast_state()
+                await asyncio.sleep(0.5)
+                try:
+                    researcher.do_research()
+                    researcher.status = BotStatus.READING
+                    researcher.task_text = "Analyzing research findings"
+                except Exception as e:
+                    researcher.status = BotStatus.ERROR
+                    researcher.task_text = f"Research failed: {str(e)[:30]}"
+                    researcher.log(f"Error: {e}")
+                await broadcast_state()
+                await asyncio.sleep(0.5)
+                researcher.status = BotStatus.IDLE
+                researcher.task_text = "Research complete"
+
+            # Self-improver occasionally (LLM-powered)
+            if state["cycle"] % 30 == 0:
+                improver.status = BotStatus.THINKING
+                improver.task_text = "LLM analyzing convergence patterns"
+                improver.log(f"Evaluating LLM improvement strategies (best PAC: {state['best_pac']:.4f})")
+                try:
+                    recent_pacs = [m.get("mean_pac", 0) for m in state.get("pac_history", [])[-20:]]
+                    llm_config = await improver.improve_llm(engineer, state["best_pac"], recent_pacs, state.get("last_metrics", {}))
+                    if llm_config:
+                        improver.log(f"LLM improve: lr={llm_config.get('engineer_lr')}, reset={llm_config.get('reset_weights')}")
+                    improver.status = BotStatus.CODE
+                    improver.task_text = "Applying LLM optimizations"
+                except Exception as e:
+                    improver.log(f"LLM improve failed: {e}")
+                    improver.status = BotStatus.IDLE
+                await broadcast_state()
+                await asyncio.sleep(0.5)
                 improver.status = BotStatus.IDLE
-            await broadcast_state()
-            await asyncio.sleep(0.5)
-            improver.status = BotStatus.IDLE
-            improver.task_text = "Idle"
+                improver.task_text = "Idle"
 
-        # Maintenance occasionally
-        if state["cycle"] % 10 == 0:
-            maintenance.status = BotStatus.CODE
-            maintenance.task_text = "Archiving old runs"
-            try:
-                maintenance.cleanup()
-                maintenance.log("Cleanup complete")
-            except Exception as e:
-                maintenance.log(f"Cleanup error: {e}")
+            # Maintenance occasionally
+            if state["cycle"] % 10 == 0:
+                maintenance.status = BotStatus.CODE
+                maintenance.task_text = "Archiving old runs"
+                try:
+                    maintenance.cleanup()
+                    maintenance.log("Cleanup complete")
+                except Exception as e:
+                    maintenance.log(f"Cleanup error: {e}")
+                await broadcast_state()
+                await asyncio.sleep(0.3)
+                maintenance.status = BotStatus.IDLE
+                maintenance.task_text = "Monitoring"
+
+            # ---- PHASE 2: ENGINEER runs CFA ----
+            engineer.status = BotStatus.EXECUTING
+            engineer.task_text = f"Running 5 CFA episodes"
+            await broadcast_state()
+
+            for ep in range(5):
+                result = cfa_agent.run_episode(input_seq, goals)
+                engineer.log(f"Ep {cfa_agent.episode}: PAC={result['avg_pac_residual']:.6f}, Reward={result['total_reward']:.4f}")
+                if cfa_agent.episode % 10 == 0:
+                    await broadcast_state()
+
+            engineer.status = BotStatus.CODE
+            engineer.task_text = f"Logging {cfa_agent.episode} episodes"
             await broadcast_state()
             await asyncio.sleep(0.3)
-            maintenance.status = BotStatus.IDLE
-            maintenance.task_text = "Monitoring"
 
-        # ---- PHASE 2: ENGINEER runs CFA ----
-        engineer.status = BotStatus.EXECUTING
-        engineer.task_text = f"Running 5 CFA episodes"
-        await broadcast_state()
+            # ---- PHASE 3: ANALYST processes ----
+            analyst.status = BotStatus.READING
+            analyst.task_text = "Processing PAC metrics"
+            await broadcast_state()
+            await asyncio.sleep(0.5)
 
-        for ep in range(5):
-            result = cfa_agent.run_episode(input_seq, goals)
-            engineer.log(f"Ep {cfa_agent.episode}: PAC={result['avg_pac_residual']:.6f}, Reward={result['total_reward']:.4f}")
-            if cfa_agent.episode % 10 == 0:
-                await broadcast_state()
+            metrics = cfa_agent.get_metrics_summary()
+            current_pac = metrics.get("mean_pac", state["best_pac"])
 
-        engineer.status = BotStatus.CODE
-        engineer.task_text = f"Logging {cfa_agent.episode} episodes"
-        await broadcast_state()
-        await asyncio.sleep(0.3)
+            if current_pac < state["best_pac"]:
+                state["best_pac"] = current_pac
+                analyst.log(f"🎯 NEW BEST PAC: {current_pac:.6f}")
+                # Persist best PAC + config
+                store = StateStore(STATE_STORE_FILE)
+                config_dict = cfa_config_to_dict(cfa_agent.config) if hasattr(cfa_agent, 'config') else {
+                    "n_modules": cfa_agent.n_modules,
+                    "module_dim": cfa_agent.module_dim,
+                    "lr": cfa_agent.lr,
+                    "fallback": "FastStableAgent"
+                }
+                store.save_config(state["best_pac"], config_dict)
+                if current_pac <= 0.001:
+                    analyst.log("🏆 BREAKTHROUGH! PAC <= 0.001 achieved!")
+                    for bot in state["bots"].values():
+                        bot.status = BotStatus.COLLABORATING
+                        bot.task_text = "🎉 BREAKTHROUGH!"
+                    await broadcast_state()
+                    await asyncio.sleep(3)
+            else:
+                analyst.log(f"PAC: {current_pac:.6f} (best: {state['best_pac']:.6f})")
 
-        # ---- PHASE 3: ANALYST processes ----
-        analyst.status = BotStatus.READING
-        analyst.task_text = "Processing PAC metrics"
-        await broadcast_state()
-        await asyncio.sleep(0.5)
+            # Log experiment
+            logger.log(
+                cycle=state["cycle"],
+                pac=current_pac,
+                best_pac=state["best_pac"],
+                hyperparams=cfa_config_to_dict(cfa_agent.config) if hasattr(cfa_agent, 'config') else {
+                    "n_modules": cfa_agent.n_modules,
+                    "module_dim": cfa_agent.module_dim,
+                    "lr": cfa_agent.lr,
+                    "fallback": "FastStableAgent"
+                },
+                seed=seed,
+            )
 
-        metrics = cfa_agent.get_metrics_summary()
-        current_pac = metrics.get("mean_pac", state["best_pac"])
+            # Save run data
+            if state["cycle"] % 5 == 0:
+                engineer.save_run_data(metrics, state["cycle"])
+                save_state()
 
-        if current_pac < state["best_pac"]:
-            state["best_pac"] = current_pac
-            analyst.log(f"🎯 NEW BEST PAC: {current_pac:.6f}")
-            # Persist best PAC + config
-            store = StateStore(STATE_STORE_FILE)
-            config_dict = cfa_config_to_dict(cfa_agent.config) if hasattr(cfa_agent, 'config') else {
-                "n_modules": cfa_agent.n_modules,
-                "module_dim": cfa_agent.module_dim,
-                "lr": cfa_agent.lr,
-                "fallback": "FastStableAgent"
-            }
-            store.save_config(state["best_pac"], config_dict)
-            if current_pac <= 0.001:
-                analyst.log("🏆 BREAKTHROUGH! PAC <= 0.001 achieved!")
-                for bot in state["bots"].values():
-                    bot.status = BotStatus.COLLABORATING
-                    bot.task_text = "🎉 BREAKTHROUGH!"
-                await broadcast_state()
-                await asyncio.sleep(3)
-        else:
-            analyst.log(f"PAC: {current_pac:.6f} (best: {state['best_pac']:.6f})")
+            # LLM analysis
+            analyst_llm_result = await analyst.analyze_llm(metrics, state["cycle"], recent_pacs)
+            if analyst_llm_result:
+                state["last_metrics"] = metrics
+                # Apply LLM suggestions
+                if analyst_llm_result.get("should_reset_weights") and state["cycle"] % 50 == 0:
+                    cfa_agent.reset_weights()
+                    analyst.log("LLM: weight reset applied")
+                if analyst_llm_result.get("suggested_lr"):
+                    cfa_agent.lr = float(analyst_llm_result["suggested_lr"])
+                    analyst.log(f"LLM: lr set to {cfa_agent.lr}")
 
-        # Log experiment
-        logger.log(
-            cycle=state["cycle"],
-            pac=current_pac,
-            best_pac=state["best_pac"],
-            hyperparams=cfa_config_to_dict(cfa_agent.config) if hasattr(cfa_agent, 'config') else {
-                "n_modules": cfa_agent.n_modules,
-                "module_dim": cfa_agent.module_dim,
-                "lr": cfa_agent.lr,
-                "fallback": "FastStableAgent"
-            },
-            seed=seed,
-        )
-
-        # Save run data
-        if state["cycle"] % 5 == 0:
-            engineer.save_run_data(metrics, state["cycle"])
-            save_state()
-
-        # LLM analysis
-        analyst_llm_result = await analyst.analyze_llm(metrics, state["cycle"], recent_pacs)
-        if analyst_llm_result:
-            state["last_metrics"] = metrics
+            # Always record PAC history (heuristic + LLM)
             pac_history = state.get("pac_history", [])
             pac_history.append({"mean_pac": current_pac, "cycle": state["cycle"]})
             state["pac_history"] = pac_history[-50:]
-            # Apply LLM suggestions
-            if analyst_llm_result.get("should_reset_weights") and state["cycle"] % 50 == 0:
-                cfa_agent.reset_weights()
-                analyst.log("LLM: weight reset applied")
-            if analyst_llm_result.get("suggested_lr"):
-                cfa_agent.lr = float(analyst_llm_result["suggested_lr"])
-                analyst.log(f"LLM: lr set to {cfa_agent.lr}")
 
-        analyst.status = BotStatus.SEARCHING
-        analyst.task_text = "Checking convergence"
-        await broadcast_state()
-        await asyncio.sleep(0.3)
+            analyst.status = BotStatus.SEARCHING
+            analyst.task_text = "Checking convergence"
+            await broadcast_state()
+            await asyncio.sleep(0.3)
 
-        # ---- PHASE 4: All idle ----
-        for bot in state["bots"].values():
-            if bot.status in [BotStatus.CODE, BotStatus.EXECUTING, BotStatus.THINKING, BotStatus.READING, BotStatus.SEARCHING]:
-                bot.status = BotStatus.IDLE
-                bot.task_text = "Coffee break ☕"
+            # ---- PHASE 4: All idle ----
+            for bot in state["bots"].values():
+                if bot.status in [BotStatus.CODE, BotStatus.EXECUTING, BotStatus.THINKING, BotStatus.READING, BotStatus.SEARCHING]:
+                    bot.status = BotStatus.IDLE
+                    bot.task_text = "Coffee break ☕"
 
-        await broadcast_state()
+            await broadcast_state()
+
+        except Exception as e:
+            import traceback
+            print(f"[swarm_loop] Cycle {state['cycle']} error: {e}")
+            traceback.print_exc()
+            # Set all bots to error state for visibility
+            for bot in state["bots"].values():
+                bot.status = BotStatus.ERROR
+                bot.task_text = f"Cycle error: {str(e)[:40]}"
+            await broadcast_state()
+            await asyncio.sleep(1.0)
 
         # Pace
         elapsed = time.time() - cycle_start
@@ -395,7 +415,7 @@ if HAS_FASTAPI:
 
     @app.get("/")
     async def root():
-        return FileResponse(OFFICE_PATH)
+        return FileResponse(OFFICE_PATH, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
     @app.get("/api/state")
     async def get_state():
@@ -403,6 +423,7 @@ if HAS_FASTAPI:
             "cycle": state["cycle"],
             "best_pac": state["best_pac"] if state["best_pac"] != float("inf") else None,
             "status": state["status"],
+            "pac_history": state.get("pac_history", [])[-30:],
             "bots": {k: v.to_dict() for k, v in state["bots"].items()}
         }
 

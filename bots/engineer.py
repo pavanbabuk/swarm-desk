@@ -124,6 +124,27 @@ class FastStableAgent:
         self.episode = 0
         self.step = 0
         self.pac_history = []
+
+    def _resize_weights(self):
+        """Resize weights when n_modules or module_dim changes."""
+        current_n = len(self.weights)
+        if current_n == self.n_modules and (current_n == 0 or len(self.weights[0]) == self.module_dim):
+            return  # no change needed
+        if self.n_modules > current_n:
+            # add new modules
+            for _ in range(self.n_modules - current_n):
+                self.weights.append(np.random.randn(self.module_dim) * 0.1)
+        elif self.n_modules < current_n:
+            # truncate
+            self.weights = self.weights[:self.n_modules]
+        # resize each weight vector if module_dim changed
+        for i in range(len(self.weights)):
+            if len(self.weights[i]) != self.module_dim:
+                old = self.weights[i]
+                new = np.random.randn(self.module_dim) * 0.1
+                min_len = min(len(old), self.module_dim)
+                new[:min_len] = old[:min_len]
+                self.weights[i] = new
     
     def run_episode(self, input_seq, goals):
         self.episode += 1
