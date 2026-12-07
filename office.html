@@ -1,270 +1,569 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="h-full bg-slate-950">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>SwarmDesk — CFA Research Swarm</title>
+  <title>SwarmDesk — CFA Autonomous Research Control Room</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            mono: ['Fira Code', 'monospace'],
+          },
+          animation: {
+            'pulse-slow': 'pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+            'radar': 'radar 4s linear infinite',
+          },
+          keyframes: {
+            radar: {
+              '0%': { transform: 'rotate(0deg)' },
+              '100%': { transform: 'rotate(360deg)' },
+            }
+          }
+        }
+      }
+    }
+  </script>
   <style>
-    .bot {
-      transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    /* Custom scrollbar */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0f172a; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #475569; }
+
+    /* Office floor grid */
+    .floor-grid {
+      background-image: 
+        linear-gradient(to right, rgba(255,255,255,0.03) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255,255,255,0.03) 1px, transparent 1px);
+      background-size: 24px 24px;
     }
-    .bot:hover {
-      transform: scale(1.1) translateY(-2px);
+
+    /* Bot avatar transitions */
+    .bot-avatar {
+      transition: left 0.6s cubic-bezier(0.34, 1.56, 0.64, 1), top 0.6s cubic-bezier(0.34, 1.56, 0.64, 1);
     }
-    .speech-bubble {
+
+    /* Glow effects */
+    .glow-cyan { box-shadow: 0 0 20px -5px rgba(6, 182, 212, 0.4); }
+    .glow-emerald { box-shadow: 0 0 20px -5px rgba(16, 185, 129, 0.4); }
+    .glow-violet { box-shadow: 0 0 20px -5px rgba(139, 92, 246, 0.4); }
+
+    /* Speech bubble pointer */
+    .bubble-tail::after {
+      content: '';
       position: absolute;
-      bottom: 60px;
-      background: white;
-      padding: 4px 8px;
-      border-radius: 8px;
-      font-size: 10px;
-      white-space: nowrap;
-      pointer-events: none;
+      bottom: -6px;
+      left: 50%;
       transform: translateX(-50%);
-      box-shadow: 0 1px 3px rgba(0,0,0,0.2);
-      animation: float 3s ease-in-out infinite;
-    }
-    @keyframes float {
-      0%, 100% { transform: translateX(-50%) translateY(0); }
-      50% { transform: translateX(-50%) translateY(-4px); }
-    }
-    .zone {
-      background: rgba(255,255,255,0.08);
-      border-radius: 6px;
-      padding: 4px;
-    }
-    .grid {
-      background: linear-gradient(135deg, rgba(255,255,255,0.02) 0%, transparent 50%), 
-                  linear-gradient(225deg, rgba(255,255,255,0.02) 0%, transparent 50%);
-      background-size: 20px 20px;
-    }
-    .bot-body {
-      width: 28px;
-      height: 28px;
-      border-radius: 50%;
-      position: relative;
-      transform-origin: center;
-    }
-    .bot-head {
-      width: 18px;
-      height: 18px;
-      border-radius: 50%;
-      position: absolute;
-      top: -8px;
-      left: 5px;
-    }
-    .bot-antenna {
-      position: absolute;
-      top: -12px;
-      left: 12px;
-      width: 2px;
-      height: 6px;
-      background: currentColor;
-      border-radius: 1px;
-    }
-    .bot-antenna::before {
-      content: "";
-      position: absolute;
-      top: -4px;
-      left: -2px;
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: currentColor;
+      border-width: 6px 6px 0 6px;
+      border-style: solid;
+      border-color: #1e293b transparent transparent transparent;
     }
   </style>
 </head>
-<body class="bg-slate-900 text-gray-100 font-sans antialiased m-0 p-0 overflow-hidden" style="width: 360px; height: 240px;">
-  <div class="relative w-full h-full grid grid-cols-12 grid-rows-8 grid bg-grid px-2 py-1 overflow-hidden">
+<body class="h-full bg-slate-950 text-slate-100 font-sans antialiased overflow-x-hidden flex flex-col">
 
-    <!-- Zones -->
-    <div class="col-span-4 row-span-3 col-start-1 row-start-1 zone">
-      <div class="text-xs text-gray-400 text-center mb-1">💻 Code Desk</div>
-    </div>
-    <div class="col-span-4 row-span-3 col-start-9 row-start-1 zone">
-      <div class="text-xs text-gray-400 text-center mb-1">🔍 Research Library</div>
-    </div>
-    <div class="col-span-4 row-span-2 col-start-4 row-start-4 zone">
-      <div class="text-xs text-gray-400 text-center mb-1">💬 Sync Table</div>
-    </div>
-    <div class="col-span-4 row-span-2 col-start-1 row-start-5 zone">
-      <div class="text-xs text-gray-400 text-center mb-1">☕ Coffee Lounge</div>
-    </div>
-    <div class="col-span-4 row-span-2 col-start-9 row-start-5 zone">
-      <div class="text-xs text-gray-400 text-center mb-1">⚠️ Alert Corner</div>
-    </div>
-
-    <!-- Bots -->
-    <div id="bots" class="pointer-events-none z-10"></div>
-
-    <!-- Bottom Status Bar -->
-    <div class="col-span-12 h-4 bg-slate-900/95 flex items-center justify-between px-2 py-1 text-sm text-gray-300 border-t border-slate-800 backdrop-blur-sm z-20">
-      <div class="flex items-center gap-2" id="status-text">
-        <span class="font-mono">Starting...</span>
+  <!-- TOP NAVIGATION BAR -->
+  <header class="h-14 bg-slate-900/90 border-b border-slate-800/80 px-4 flex items-center justify-between backdrop-blur shrink-0 z-30">
+    <div class="flex items-center gap-3">
+      <div class="relative flex items-center justify-center w-8 h-8 rounded-lg bg-indigo-500/10 border border-indigo-500/30 text-indigo-400 font-mono font-bold text-sm glow-violet">
+        ⚡
       </div>
-      <div class="flex items-center gap-3 text-xs">
-        <button id="approve-btn" class="bg-emerald-600 hover:bg-emerald-700 px-2 py-0 rounded text-xs text-white">✓ Approve</button>
-        <button id="reset-btn" class="bg-red-600 hover:bg-red-700 px-2 py-0 rounded text-xs text-white">Reset</button>
-        <button id="simulate-btn" class="bg-slate-600 hover:bg-slate-700 px-2 py-0 rounded text-xs text-white">Simulate</button>
+      <div>
+        <div class="flex items-center gap-2">
+          <h1 class="font-bold text-slate-100 text-sm tracking-wide">SwarmDesk</h1>
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-medium bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">CFA Swarm v2.0</span>
+        </div>
+        <p class="text-[11px] text-slate-400">Conserved-Field Agent Autonomous Research Swarm</p>
       </div>
     </div>
 
-    <!-- Cycle Counter -->
-    <div class="absolute bottom-1 left-1 text-xs text-gray-400 z-20" id="cycle-counter">
-      Cycle: 0
+    <!-- CENTER METRICS BANNER -->
+    <div class="hidden md:flex items-center gap-6 bg-slate-950/60 border border-slate-800/80 px-4 py-1.5 rounded-lg text-xs font-mono">
+      <div class="flex items-center gap-2">
+        <span class="text-slate-500">CYCLE</span>
+        <span id="top-cycle" class="text-indigo-400 font-bold text-sm">--</span>
+      </div>
+      <div class="h-3 w-[1px] bg-slate-800"></div>
+      <div class="flex items-center gap-2">
+        <span class="text-slate-500">BEST PAC</span>
+        <span id="top-pac" class="text-emerald-400 font-bold text-sm">--</span>
+      </div>
+      <div class="h-3 w-[1px] bg-slate-800"></div>
+      <div class="flex items-center gap-2">
+        <span class="text-slate-500">LLM ENGINE</span>
+        <span id="top-llm" class="text-cyan-400 font-bold">FreeLLMAP :31415</span>
+      </div>
     </div>
 
-    <!-- Best PAC -->
-    <div class="absolute bottom-1 right-1 text-xs text-gray-400 z-20" id="best-pac">
-      Best: --
+    <!-- RIGHT STATUS & CONTROLS -->
+    <div class="flex items-center gap-3">
+      <div id="conn-badge" class="flex items-center gap-2 px-2.5 py-1 rounded-full bg-slate-800 text-slate-400 text-xs font-mono border border-slate-700">
+        <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+        <span id="conn-status">Connecting...</span>
+      </div>
+      
+      <div class="flex items-center gap-1.5">
+        <button id="btn-approve" title="Approve current plan" class="px-3 py-1.5 rounded-md bg-emerald-600/80 hover:bg-emerald-600 text-white text-xs font-medium transition flex items-center gap-1 shadow-sm border border-emerald-500/30">
+          <span>✓</span> Approve
+        </button>
+        <button id="btn-reset" title="Reset swarm weights" class="px-3 py-1.5 rounded-md bg-slate-800 hover:bg-red-900/40 text-slate-300 hover:text-red-300 text-xs font-medium transition border border-slate-700 hover:border-red-800/50">
+          Reset
+        </button>
+      </div>
     </div>
-  </div>
+  </header>
 
+  <!-- MAIN MAIN CONTENT AREA (GRID) -->
+  <main class="flex-1 p-3 gap-3 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-y-auto">
+
+    <!-- LEFT 8 COLS: 2D FLOOR & METRICS -->
+    <div class="lg:col-span-8 flex flex-col gap-3 min-h-[500px]">
+
+      <!-- FLOORMAP CANVAS WRAPPER -->
+      <div class="relative flex-1 bg-slate-900/90 rounded-xl border border-slate-800 overflow-hidden shadow-2xl flex flex-col min-h-[380px]">
+        
+        <!-- HEADER OVERLAY -->
+        <div class="p-3 bg-slate-950/40 border-b border-slate-800/60 flex items-center justify-between text-xs font-mono text-slate-400 z-10">
+          <div class="flex items-center gap-2">
+            <span class="w-2 h-2 rounded-full bg-cyan-400"></span>
+            <span class="font-semibold text-slate-200">RESEARCH LAB FLOORMAP</span>
+            <span class="text-slate-600">|</span>
+            <span class="text-[11px]">Realtime Spatial Bot Dispatch</span>
+          </div>
+          <div class="text-[10px] text-slate-500 hidden sm:block">360 × 240 Spatial Canvas</div>
+        </div>
+
+        <!-- VIRTUAL OFFICE CANVAS (360x240 Aspect Maintained) -->
+        <div class="relative flex-1 w-full floor-grid overflow-hidden flex items-center justify-center p-2">
+          
+          <div id="office-stage" class="relative w-full max-w-[800px] aspect-[3/2] bg-slate-950/80 rounded-lg border border-slate-800/60 shadow-inner overflow-hidden">
+
+            <!-- ZONES ON STAGE -->
+            <!-- Zone 1: Code Desk (Top-Left) -->
+            <div class="absolute left-[3%] top-[5%] w-[32%] h-[35%] rounded-lg border border-cyan-500/20 bg-cyan-500/5 p-2 flex flex-col justify-between">
+              <div class="flex items-center justify-between">
+                <span class="text-[10px] font-mono font-bold text-cyan-400 flex items-center gap-1">
+                  💻 CODE DESK
+                </span>
+                <span id="zone-count-coding" class="text-[9px] font-mono px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300">0</span>
+              </div>
+              <div class="text-[9px] text-slate-500 font-mono">Engineer Lab & Iteration</div>
+            </div>
+
+            <!-- Zone 2: Research Library (Top-Right) -->
+            <div class="absolute left-[65%] top-[5%] w-[32%] h-[35%] rounded-lg border border-violet-500/20 bg-violet-500/5 p-2 flex flex-col justify-between">
+              <div class="flex items-center justify-between">
+                <span class="text-[10px] font-mono font-bold text-violet-400 flex items-center gap-1">
+                  📚 RESEARCH LIBRARY
+                </span>
+                <span id="zone-count-research" class="text-[9px] font-mono px-1.5 py-0.2 rounded bg-violet-500/20 text-violet-300">0</span>
+              </div>
+              <div class="text-[9px] text-slate-500 font-mono">arXiv & Finding Ingestion</div>
+            </div>
+
+            <!-- Zone 3: Sync Table (Center) -->
+            <div class="absolute left-[36%] top-[38%] w-[28%] h-[28%] rounded-lg border border-indigo-500/20 bg-indigo-500/5 p-2 flex flex-col justify-between">
+              <div class="flex items-center justify-between">
+                <span class="text-[10px] font-mono font-bold text-indigo-400 flex items-center gap-1">
+                  💬 SYNC TABLE
+                </span>
+                <span id="zone-count-sync" class="text-[9px] font-mono px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-300">0</span>
+              </div>
+              <div class="text-[9px] text-slate-500 font-mono">LLM Planning & Strategy</div>
+            </div>
+
+            <!-- Zone 4: Coffee Lounge (Bottom-Left) -->
+            <div class="absolute left-[3%] top-[60%] w-[32%] h-[35%] rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-2 flex flex-col justify-between">
+              <div class="flex items-center justify-between">
+                <span class="text-[10px] font-mono font-bold text-emerald-400 flex items-center gap-1">
+                  ☕ COFFEE LOUNGE
+                </span>
+                <span id="zone-count-coffee" class="text-[9px] font-mono px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300">0</span>
+              </div>
+              <div class="text-[9px] text-slate-500 font-mono">Idle & Standby Zone</div>
+            </div>
+
+            <!-- Zone 5: Alert Corner (Bottom-Right) -->
+            <div class="absolute left-[65%] top-[60%] w-[32%] h-[35%] rounded-lg border border-amber-500/20 bg-amber-500/5 p-2 flex flex-col justify-between">
+              <div class="flex items-center justify-between">
+                <span class="text-[10px] font-mono font-bold text-amber-400 flex items-center gap-1">
+                  ⚠️ ALERT CORNER
+                </span>
+                <span id="zone-count-alert" class="text-[9px] font-mono px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300">0</span>
+              </div>
+              <div class="text-[9px] text-slate-500 font-mono">Diagnostics & Recovery</div>
+            </div>
+
+            <!-- DYNAMIC BOTS LAYER -->
+            <div id="bots-layer" class="absolute inset-0 pointer-events-none"></div>
+
+          </div>
+
+        </div>
+
+      </div>
+
+      <!-- BOTTOM METRICS & HISTORY CARD -->
+      <div class="h-44 bg-slate-900/90 rounded-xl border border-slate-800 p-3 flex flex-col justify-between shadow-xl shrink-0">
+        <div class="flex items-center justify-between border-b border-slate-800/80 pb-2">
+          <div class="flex items-center gap-2">
+            <span class="text-xs font-mono font-bold text-slate-200">PAC RESIDUAL TREND</span>
+            <span class="text-[10px] text-slate-500 font-mono">(Policy Agreement Criterion — lower is better)</span>
+          </div>
+          <div class="flex items-center gap-4 text-xs font-mono">
+            <div>
+              <span class="text-slate-500">TARGET:</span>
+              <span class="text-amber-400 font-bold ml-1">3.92e-4</span>
+            </div>
+            <div>
+              <span class="text-slate-500">BEST:</span>
+              <span id="bottom-best-pac" class="text-emerald-400 font-bold ml-1">--</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- MINI SPARKLINE / BARS -->
+        <div class="flex-1 my-2 flex items-end gap-1.5 px-2 bg-slate-950/60 rounded border border-slate-800/50 p-2 overflow-x-auto" id="pac-sparkline">
+          <div class="text-slate-600 text-xs font-mono self-center w-full text-center">Waiting for PAC metrics stream...</div>
+        </div>
+
+        <div class="flex items-center justify-between text-[11px] font-mono text-slate-400">
+          <span id="pac-trend-label">Status: Autonomous LLM research loop active</span>
+          <span id="pac-history-count" class="text-slate-500">0 samples logged</span>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- RIGHT 4 COLS: AGENT ROSTER & LIVE LOGS -->
+    <div class="lg:col-span-4 flex flex-col gap-3 min-h-[500px]">
+
+      <!-- AGENTS ROSTER CARD -->
+      <div class="bg-slate-900/90 rounded-xl border border-slate-800 p-3 flex flex-col shadow-xl">
+        <div class="flex items-center justify-between border-b border-slate-800/80 pb-2 mb-2">
+          <h2 class="text-xs font-mono font-bold text-slate-200 flex items-center gap-2">
+            <span>🤖</span> AGENT ROSTER (6 BOTS)
+          </h2>
+          <span class="text-[10px] font-mono text-cyan-400 bg-cyan-500/10 px-2 py-0.5 rounded border border-cyan-500/20">LLM WIRED</span>
+        </div>
+
+        <!-- BOTS GRID (6 BOTS) -->
+        <div id="agent-roster" class="grid grid-cols-2 gap-2">
+          <!-- Populated dynamically -->
+        </div>
+      </div>
+
+      <!-- LIVE LOG FEED CARD -->
+      <div class="flex-1 bg-slate-900/90 rounded-xl border border-slate-800 p-3 flex flex-col shadow-xl min-h-[260px]">
+        
+        <!-- LOG HEADER & TABS -->
+        <div class="flex items-center justify-between border-b border-slate-800/80 pb-2 mb-2 shrink-0">
+          <div class="flex items-center gap-2">
+            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+            <h2 class="text-xs font-mono font-bold text-slate-200">LIVE AGENT LOGS</h2>
+          </div>
+          
+          <!-- BOT SELECTOR TABS -->
+          <select id="log-bot-select" class="bg-slate-950 text-slate-300 text-[11px] font-mono border border-slate-800 rounded px-2 py-1 outline-none focus:border-indigo-500">
+            <option value="architect">Architect (LLM Plan)</option>
+            <option value="engineer">Engineer (Code Exec)</option>
+            <option value="analyst">Analyst (Diagnosis)</option>
+            <option value="self_improver">Self Improver</option>
+            <option value="researcher">Researcher</option>
+            <option value="maintenance">Maintenance</option>
+          </select>
+        </div>
+
+        <!-- LOG FEED CONSOLE -->
+        <div id="log-console" class="flex-1 bg-slate-950 rounded-lg border border-slate-800/80 p-2.5 font-mono text-[11px] text-slate-300 overflow-y-auto space-y-1.5 min-h-[180px]">
+          <div class="text-slate-600 italic">[System initialized. Select an agent to stream live thought logs.]</div>
+        </div>
+
+      </div>
+
+    </div>
+
+  </main>
+
+  <!-- JAVASCRIPT CONTROLLER -->
   <script>
-    const bots = {};
+    const BOT_META = {
+      architect: { name: "Architect", role: "LLM Planner", color: "#ff6b9d", icon: "📐" },
+      engineer: { name: "Engineer", role: "Code Executor", color: "#4ecdc4", icon: "⚙️" },
+      analyst: { name: "Analyst", role: "LLM Diagnostician", color: "#ffe66d", icon: "📊" },
+      researcher: { name: "Researcher", role: "Paper Ingestion", color: "#c084fc", icon: "📖" },
+      maintenance: { name: "Maintenance", role: "System Health", color: "#95e1d3", icon: "🛠️" },
+      self_improver: { name: "Self Improver", role: "Auto Tuner", color: "#f472b6", icon: "🚀" }
+    };
+
     let ws = null;
-    let interval = null;
+    let currentState = null;
+    let selectedLogBot = "architect";
+    let pacHistory = [];
 
-    const zoneMap = {
-      coding: {x: 30, y: 30},
-      research: {x: 260, y: 30},
-      sync: {x: 155, y: 100},
-      coffee: {x: 30, y: 170},
-      alert: {x: 260, y: 170}
-    };
-
-    const colors = {
-      architect: "#ff6b9d",
-      engineer: "#4ecdc4",
-      analyst: "#ffe66d",
-      researcher: "#c084fc",
-      maintenance: "#95e1d3",
-      self_improver: "#f472b6"
-    };
-
-    function createBotElement(botId, botData) {
-      const bot = document.createElement('div');
-      bot.className = `bot absolute pointer-events-none transition-all duration-300 z-10`;
-      bot.style.left = `${botData.x}px`;
-      bot.style.top = `${botData.y}px`;
-      bot.dataset.id = botId;
-      bot.innerHTML = `
-        <div class="bot-body" style="background: ${colors[botId] || '#fff'};"></div>
-        <div class="bot-head" style="background: ${colors[botId] || '#fff'};"></div>
-        <div class="bot-antenna" style="background: ${colors[botId] || '#fff'};"></div>
-        <div class="speech-bubble text-center max-w-[80px] left-1/2" style="display: none;"></div>
-      `;
-      return bot;
+    // Stage scaling calculations (360x240 coordinates mapped to % on stage)
+    function mapCoords(x, y) {
+      const stage = document.getElementById('office-stage');
+      const pctX = Math.min(Math.max((x / 360) * 100, 4), 92);
+      const pctY = Math.min(Math.max((y / 240) * 100, 6), 88);
+      return { pctX, pctY };
     }
 
-    function updateBot(botId, botData) {
-      const botEl = document.getElementById(`bot-${botId}`);
-      if (!botEl) {
-        const botEl = createBotElement(botId, botData);
-        botEl.id = `bot-${botId}`;
-        document.getElementById('bots').appendChild(botEl);
-        bots[botId] = botEl;
-      }
-      
-      // Update position
-      botEl.style.left = `${botData.x}px`;
-      botEl.style.top = `${botData.y}px`;
-      
-      // Update status color
-      const body = botEl.querySelector('.bot-body');
-      body.style.background = colors[botId] || '#fff';
-      
-      // Update speech bubble
-      const bubble = botEl.querySelector('.speech-bubble');
-      if (botData.status !== 'idle') {
-        bubble.textContent = botData.taskText;
-        bubble.style.display = 'block';
-      } else {
-        bubble.style.display = 'none';
+    // Initialize or update bot elements on the 2D stage
+    function renderBotsOnStage(bots) {
+      const stage = document.getElementById('bots-layer');
+      const counts = { coding: 0, research: 0, sync: 0, coffee: 0, alert: 0 };
+
+      Object.entries(bots).forEach(([botId, bot]) => {
+        let botEl = document.getElementById(`stage-bot-${botId}`);
+        const meta = BOT_META[botId] || { name: botId, color: "#ffffff", icon: "🤖" };
+        const { pctX, pctY } = mapCoords(bot.x, bot.y);
+
+        if (!botEl) {
+          botEl = document.createElement('div');
+          botEl.id = `stage-bot-${botId}`;
+          botEl.className = 'bot-avatar absolute pointer-events-auto cursor-pointer group z-20 transform -translate-x-1/2 -translate-y-1/2';
+          botEl.onclick = () => selectLogBot(botId);
+          stage.appendChild(botEl);
+        }
+
+        botEl.style.left = `${pctX}%`;
+        botEl.style.top = `${pctY}%`;
+
+        const isThinking = bot.status === 'thinking' || bot.status === 'coding' || bot.status === 'executing';
+        const pulseClass = isThinking ? 'animate-pulse' : '';
+
+        botEl.innerHTML = `
+          <!-- SPEECH BUBBLE -->
+          <div class="speech-bubble absolute bottom-10 left-1/2 transform -translate-x-1/2 bg-slate-900 border border-slate-700 text-slate-100 text-[10px] font-mono px-2 py-1 rounded-md shadow-xl whitespace-nowrap z-30 opacity-90 group-hover:opacity-100 transition bubble-tail max-w-[160px] truncate">
+            <span class="text-slate-400 font-bold">${meta.name}:</span> ${escapeHtml(bot.taskText || bot.status)}
+          </div>
+
+          <!-- BOT AVATAR ICON -->
+          <div class="relative flex items-center justify-center w-8 h-8 rounded-full border-2 shadow-lg transition-transform group-hover:scale-125" style="background-color: ${meta.color}22; border-color: ${meta.color}; color: ${meta.color}">
+            <span class="text-sm">${meta.icon}</span>
+            <span class="absolute -bottom-1 -right-1 w-2.5 h-2.5 rounded-full ${pulseClass}" style="background-color: ${meta.color}"></span>
+          </div>
+        `;
+
+        // Update zone counters based on status
+        if (bot.status === 'coding' || bot.status === 'executing') counts.coding++;
+        else if (bot.status === 'reading' || bot.status === 'searching') counts.research++;
+        else if (bot.status === 'thinking' || bot.status === 'collaborating') counts.sync++;
+        else if (bot.status === 'needs_approval' || bot.status === 'error') counts.alert++;
+        else counts.coffee++;
+      });
+
+      // Update zone counts on stage
+      Object.keys(counts).forEach(zone => {
+        const el = document.getElementById(`zone-count-${zone}`);
+        if (el) el.textContent = counts[zone];
+      });
+    }
+
+    // Render Agent Roster Cards
+    function renderRoster(bots) {
+      const rosterEl = document.getElementById('agent-roster');
+      rosterEl.innerHTML = '';
+
+      Object.entries(BOT_META).forEach(([botId, meta]) => {
+        const bot = bots[botId] || { status: 'idle', taskText: 'Offline' };
+        const isSelected = selectedLogBot === botId;
+
+        const card = document.createElement('div');
+        card.className = `p-2 rounded-lg border transition cursor-pointer flex flex-col justify-between ${
+          isSelected 
+            ? 'bg-indigo-950/40 border-indigo-500/60 shadow-lg' 
+            : 'bg-slate-950/60 border-slate-800/80 hover:border-slate-700'
+        }`;
+        card.onclick = () => selectLogBot(botId);
+
+        const statusBg = bot.status === 'thinking' ? 'bg-amber-500/10 text-amber-400 border-amber-500/20' :
+                         bot.status === 'coding' || bot.status === 'executing' ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20' :
+                         'bg-slate-800 text-slate-400 border-slate-700';
+
+        card.innerHTML = `
+          <div class="flex items-center justify-between mb-1">
+            <div class="flex items-center gap-1.5">
+              <span class="text-xs">${meta.icon}</span>
+              <span class="font-mono text-xs font-bold text-slate-200">${meta.name}</span>
+            </div>
+            <span class="text-[9px] font-mono px-1.5 py-0.2 rounded border uppercase font-semibold ${statusBg}">
+              ${bot.status}
+            </span>
+          </div>
+          <div class="text-[10px] font-mono text-slate-400 truncate mt-1">
+            ${escapeHtml(bot.taskText || 'Idle')}
+          </div>
+        `;
+
+        rosterEl.appendChild(card);
+      });
+    }
+
+    // Update Sparkline chart
+    function renderSparkline(history, bestPac) {
+      const container = document.getElementById('pac-sparkline');
+      if (!history || history.length === 0) return;
+
+      container.innerHTML = '';
+      const values = history.map(h => typeof h === 'number' ? h : (h.mean_pac || 0)).filter(v => v > 0);
+      if (values.length === 0) return;
+
+      const maxVal = Math.max(...values, 1.0);
+      const minVal = Math.min(...values, 0.0);
+      const range = maxVal - minVal || 1.0;
+
+      values.slice(-30).forEach((val, idx) => {
+        const heightPct = Math.max(((val - minVal) / range) * 80 + 10, 8);
+        const isBest = Math.abs(val - bestPac) < 0.0001;
+
+        const bar = document.createElement('div');
+        bar.className = `flex-1 rounded-t transition-all group relative min-w-[6px] ${
+          isBest ? 'bg-emerald-400 glow-emerald' : 'bg-indigo-500/40 hover:bg-indigo-400'
+        }`;
+        bar.style.height = `${heightPct}%`;
+
+        // Tooltip
+        bar.innerHTML = `
+          <div class="absolute bottom-full mb-1 left-1/2 -translate-x-1/2 hidden group-hover:block bg-slate-950 border border-slate-700 text-slate-200 text-[9px] font-mono p-1 rounded shadow-lg whitespace-nowrap z-30">
+            PAC: ${val.toFixed(6)}
+          </div>
+        `;
+        container.appendChild(bar);
+      });
+
+      document.getElementById('pac-history-count').textContent = `${values.length} evaluations recorded`;
+    }
+
+    // Select bot for log streaming
+    function selectLogBot(botId) {
+      selectedLogBot = botId;
+      document.getElementById('log-bot-select').value = botId;
+      if (currentState && currentState.bots) renderRoster(currentState.bots);
+      fetchBotLogs(botId);
+    }
+
+    // Fetch logs from API endpoint
+    async function fetchBotLogs(botId) {
+      const consoleEl = document.getElementById('log-console');
+      try {
+        const res = await fetch(`/api/logs/${botId}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        
+        consoleEl.innerHTML = '';
+        if (data.lines && data.lines.length > 0) {
+          data.lines.slice(-25).forEach(line => {
+            const lineEl = document.createElement('div');
+            lineEl.className = 'leading-relaxed hover:bg-slate-900/50 px-1 rounded';
+            
+            // Highlight key words
+            let formatted = escapeHtml(line);
+            formatted = formatted.replace(/(LLM Plan|LLM:|[0-9\.]+|PAC|best)/g, '<span class="text-cyan-300 font-semibold">$1</span>');
+            
+            lineEl.innerHTML = formatted;
+            consoleEl.appendChild(lineEl);
+          });
+          consoleEl.scrollTop = consoleEl.scrollHeight;
+        } else {
+          consoleEl.innerHTML = '<div class="text-slate-600 italic">No log entries yet for this agent.</div>';
+        }
+      } catch (err) {
+        console.error("Failed to fetch logs:", err);
       }
     }
 
+    // WebSocket connection
     function initWebSocket() {
+      const badge = document.getElementById('conn-badge');
+      const statusText = document.getElementById('conn-status');
+
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
-      
+
       ws.onopen = () => {
-        console.log('WebSocket connected');
-        document.getElementById('status-text').textContent = 'Connected to swarm...';
+        statusText.textContent = "CONNECTED";
+        badge.className = "flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 text-xs font-mono border border-emerald-500/20";
+        badge.querySelector('span').className = "w-2 h-2 rounded-full bg-emerald-400 animate-pulse";
       };
-      
-      ws.onmessage = (event) => {
-        const data = JSON.parse(event.data);
-        if (data.type === 'state_update') {
-          document.getElementById('cycle-counter').textContent = `Cycle: ${data.cycle}`;
-          document.getElementById('best-pac').textContent = `Best: ${data.best_pac ? data.best_pac.toFixed(6) : '--'}`;
-          
-          Object.entries(data.bots).forEach(([botId, botData]) => {
-            updateBot(botId, botData);
-          });
+
+      ws.onmessage = (evt) => {
+        try {
+          const data = JSON.parse(evt.data);
+          if (data.type === 'state_update') {
+            currentState = data;
+
+            // Top Header Metrics
+            document.getElementById('top-cycle').textContent = data.cycle || '0';
+            document.getElementById('top-pac').textContent = data.best_pac ? data.best_pac.toFixed(4) : '--';
+            document.getElementById('bottom-best-pac').textContent = data.best_pac ? data.best_pac.toFixed(6) : '--';
+
+            // Stage and Roster
+            if (data.bots) {
+              renderBotsOnStage(data.bots);
+              renderRoster(data.bots);
+            }
+
+            // PAC History
+            if (data.pac_history) {
+              pacHistory = data.pac_history;
+              renderSparkline(pacHistory, data.best_pac);
+            }
+          }
+        } catch (e) {
+          console.error("WS Parse error:", e);
         }
       };
-      
+
       ws.onclose = () => {
-        console.log('WebSocket disconnected');
-        document.getElementById('status-text').textContent = 'Disconnected';
-        setTimeout(initWebSocket, 3000);
-      };
-      
-      ws.onerror = (err) => {
-        console.error('WebSocket error:', err);
+        statusText.textContent = "RECONNECTING";
+        badge.className = "flex items-center gap-2 px-2.5 py-1 rounded-full bg-amber-500/10 text-amber-400 text-xs font-mono border border-amber-500/20";
+        badge.querySelector('span').className = "w-2 h-2 rounded-full bg-amber-400 animate-pulse";
+        setTimeout(initWebSocket, 2000);
       };
     }
 
     // Controls
-    document.getElementById('approve-btn').addEventListener('click', () => {
+    document.getElementById('btn-approve').onclick = () => {
       if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({type: 'approve', botId: 'mochi'}));
+        ws.send(JSON.stringify({ type: 'approve', botId: 'architect' }));
       }
-    });
-    
-    document.getElementById('reset-btn').addEventListener('click', () => {
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({type: 'reset'}));
-      }
-    });
-    
-    document.getElementById('simulate-btn').addEventListener('click', () => {
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({type: 'simulate'}));
-      }
-    });
+    };
 
-    // Initial load
-    document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('btn-reset').onclick = () => {
+      if (confirm('Reset swarm state and agent parameters?')) {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'reset' }));
+        }
+      }
+    };
+
+    document.getElementById('log-bot-select').onchange = (e) => {
+      selectLogBot(e.target.value);
+    };
+
+    function escapeHtml(str) {
+      return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    // Startup
+    window.addEventListener('DOMContentLoaded', () => {
       initWebSocket();
-      
-      // Initialize with 4 bots at different zones
-      const initialBots = {
-        mochi: {x: 50, y: 60, status: 'executing', taskText: 'Running episode 12', color: '#ff6b9d'},
-        byte: {x: 240, y: 50, status: 'searching', taskText: 'arXiv query: PAC residual', color: '#4ecdc4'},
-        pip: {x: 160, y: 120, status: 'collaborating', taskText: 'Checkpoint 1/5', color: '#ffe66d'},
-        nova: {x: 50, y: 190, status: 'idle', taskText: 'Coffee break', color: '#c084fc'}
-      };
-      
-      Object.entries(initialBots).forEach(([id, data]) => {
-        updateBot(id, data);
-      });
-      
-      // Animation loop for smooth movement
-      interval = setInterval(() => {
-        Object.values(bots).forEach(botEl => {
-          const botId = botEl.dataset.id;
-          const targetX = parseFloat(botEl.style.left) || 0;
-          const targetY = parseFloat(botEl.style.top) || 0;
-          // Smooth lerp toward target (simulate movement)
-          const x = targetX + (Math.random() - 0.5) * 2;
-          const y = targetY + (Math.random() - 0.5) * 2;
-          botEl.style.left = `${x}px`;
-          botEl.style.top = `${y}px`;
-        });
-      }, 100);
+      selectLogBot('architect');
+
+      // Periodic log refresh
+      setInterval(() => {
+        if (selectedLogBot) fetchBotLogs(selectedLogBot);
+      }, 3000);
     });
   </script>
 </body>
