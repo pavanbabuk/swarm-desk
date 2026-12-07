@@ -88,7 +88,8 @@ async def broadcast_state():
         "bots": {k: v.to_dict() for k, v in state["bots"].items()},
         "cycle": state["cycle"],
         "best_pac": state["best_pac"] if state["best_pac"] != float("inf") else None,
-        "status": state["status"]
+        "status": state["status"],
+        "pac_history": state.get("pac_history", [])[-30:]
     })
     dead = []
     for ws in ws_connections:
